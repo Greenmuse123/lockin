@@ -1,0 +1,155 @@
+# lockin
+
+**A software factory for coding agents that checks its own work.** Grill the plan until nothing is ambiguous. Build in thin slices, tests first, with the RED and GREEN recorded. Have a *different* model verify the real result. Then turn every correction into a check, so the same mistake can't ship twice.
+
+Works with Claude Code, Codex, Gemini CLI, or anything that reads `AGENTS.md`. Zero dependencies. Node 20+. MIT.
+
+```
+ 01-grill ──▶ 02-spec ──▶ 03-slice ──▶ 04-build ──▶ 05-prove ──▶ 06-ship ──▶ 07-retro
+  human ✔                              RED→GREEN    other model                 lessons
+  approves                             recorded     + human ✔                   become checks
+```
+
+Every arrow is a **gate**: a deterministic script that reads the stage's artifact and its hash-chained ledger, and refuses to advance until the work meets the contract. The agent doesn't decide it's done. The gate does.
+
+---
+
+## Why this exists
+
+Coding agents are fast and confidently wrong. Three people have worked out three different parts of the fix:
+
+| Doctrine | Core idea | What lockin takes from it |
+|---|---|---|
+| **Interpretable Context Methodology**, Jake Van Clief & David McDermott ([paper](https://arxiv.org/abs/2603.16021), [code](https://github.com/RinDig/Interpretable-Context-Methodology)) | Folder structure is the orchestration. Numbered stages, layered context (L0 to L4), one contract per stage, humans at the boundaries. | The skeleton: `factory/stages/NN-*/CONTEXT.md` contracts, scoped context per stage, state kept in files. |
+| **Matt Pocock's skills** ([mattpocock/skills](https://github.com/mattpocock/skills)) | Alignment before code: grill the human, keep a shared glossary and ADRs, cut work into tracer-bullet vertical slices, red-green-refactor, deep modules. | The front half: `grill`, `spec`, `slice`, `build`. |
+| **pstack**, Lauren Tan / poteto ([cursor/plugins/pstack](https://github.com/cursor/plugins/tree/main/pstack)) | Trust comes from the environment, not from prompts. Prove it on the real artifact. Encode every lesson in structure (lints, checks), not more instructions. Different models for different roles. | The back half: `prove` with an independent verifier, `learn` and the retro gate, guard hooks, prose budgets. |
+
+lockin is not affiliated with or endorsed by any of them. See [DOCTRINE.md](DOCTRINE.md) for how each principle is enforced, and [CREDITS.md](CREDITS.md).
+
+---
+
+## Quickstart (about 10 minutes)
+
+```bash
+cd your-repo
+npx github:OWNER/lockin init                      # installs AGENTS.md + factory/ (never overwrites your files)
+node factory/lockin.mjs doctor                    # checks node, config, models on PATH, hooks
+node factory/lockin.mjs hooks install             # git pre-commit + Claude Code guard hooks
+node factory/lockin.mjs doctor --smoke            # optional: pings each configured model for real
+```
+
+Then tell your agent what you want. With the skills installed, saying "lock in and add password reset" is enough. Without them, the agent reads `AGENTS.md` and runs:
+
+```bash
+node factory/lockin.mjs new "password reset"      # run 001 starts at 01-grill
+node factory/lockin.mjs status                    # where am I, what's next
+node factory/lockin.mjs context                   # only the files this stage needs
+node factory/lockin.mjs gate                      # check the stage; advance if it passes
+```
+
+You step in twice, in your own terminal:
+
+```bash
+node factory/lockin.mjs approve                   # after the grill, and after the independent verifier says SHIP
+```
+
+[`examples/hello-run/TRANSCRIPT.md`](examples/hello-run/TRANSCRIPT.md) is a complete run through all seven gates, with the real command output.
+
+### Install options
+
+| How | Command | You get |
+|---|---|---|
+| Into a repo (any harness) | `npx github:OWNER/lockin init` | `AGENTS.md`, `factory/` with the vendored CLI, `CLAUDE.md` import |
+| Claude Code plugin | `/plugin marketplace add OWNER/lockin` then `/plugin install lockin@lockin` | the 5 skills, the guard hook, and the session brief, in every project |
+| Skills only (Codex, Cursor, Gemini, others) | `npx skills add OWNER/lockin` | the 5 skills in `skills/*/SKILL.md` |
+| Offline | `git clone https://github.com/OWNER/lockin && node lockin/bin/lockin.mjs init --dir your-repo` | same as the first |
+
+Add `--gemini` to `init` to write a `GEMINI.md` import. Upgrade the vendored CLI later with `init --upgrade`.
+
+---
+
+## The seven gates
+
+| Stage | Artifact | The gate refuses to pass until |
+|---|---|---|
+| **01-grill** | `grill.md` | there's at least one decision, **zero open questions**, no TBD/TODO, and a **human has approved** this exact file (editing it afterward voids the approval) |
+| **02-spec** | `spec.md` | Problem, Goals, Non-goals, and Acceptance criteria exist, with criteria written as `- [ ]` checkboxes |
+| **03-slice** | `slices.json` | every slice has acceptance items and **argv verify commands**, ids are unique, and `blocked_by` has no cycles. The gate prints every command and **locks the file**: change it afterward and `verify`/`prove` refuse to run |
+| **04-build** | your code | every slice has a recorded **RED before its first GREEN** (test-first is enforced, not suggested), and the gate re-runs every verify command itself |
+| **05-prove** | `proof.md`, `verdict.json` | `prove` passed **on the current tree** (any edit since makes it stale), the verdict is SHIP and cites that proof's hash, the **verifier's model differs from the builder's** and matches what was dispatched, and a human approved |
+| **06-ship** | `ship.md` | it names a commit SHA or PR URL, and **every check passes** |
+| **07-retro** | `retro.md` | every correction ends in `check: <id>` (a check that exists **and passes its self-test**) or `prose: <why>`. Prose-only lessons are capped per run |
+
+## The self-improving loop
+
+```bash
+node factory/lockin.mjs learn no-default-exports --why "agents kept adding default exports"
+```
+
+That creates `factory/checks/no-default-exports.mjs`, a stub that **fails until you implement it**. A check has a `run(root)` plus two examples: `fail` (the mistake) and `pass` (the fix). `check --self-test` proves the check catches the mistake and accepts the fix, so a check that catches nothing can't count as a lesson. From then on, the pre-commit hook, the ship gate, and CI all run it. The factory gets stricter with every run, and `AGENTS.md` stays short: its size is itself a checked budget.
+
+## Multi-model
+
+`factory/config.json` maps roles to adapters. The defaults:
+
+```json
+"roles":    { "griller": "claude", "planner": "claude", "builder": "claude", "verifier": "codex" },
+"adapters": {
+  "claude": { "cmd": "claude", "args": ["-p"],        "model": "anthropic/claude" },
+  "codex":  { "cmd": "codex",  "args": ["exec", "-"], "model": "openai/codex" },
+  "gemini": { "cmd": "gemini", "args": [],            "model": "google/gemini" }
+}
+```
+
+`node factory/lockin.mjs dispatch <role> [--slice id]` builds the stage's scoped prompt, sends it **over stdin** (never through a shell) to that role's command, saves the transcript into the run, and records the model in the ledger. With `"independence": true` (the default), a verifier on the builder's model is refused. Any CLI that reads a prompt from stdin works: add an adapter, and pin a specific model through its args (for example `["exec", "-m", "<model>", "-"]`).
+
+## What is enforced, and what isn't
+
+lockin's whole point is not overclaiming, so here is the line:
+
+| Claim | Status | How |
+|---|---|---|
+| Stages run in order; gates are deterministic | **Enforced** | stage position is derived from the ledger; tests in `test/e2e.test.mjs` |
+| Test-first (RED before GREEN) per slice | **Enforced** (that a failing run happened) | recorded verify events; it can't judge whether the test is *good* |
+| Proof matches the code that ships | **Enforced** | content fingerprint of tracked and untracked files |
+| Verify commands can't be swapped after review | **Enforced** | `slices.json` hash locked at the 03 gate |
+| Ledgers aren't silently edited | **Tamper-evident** | sha256 hash chain; anyone with write access *can* recompute it, which is why humans approve |
+| Builder and verifier are different models | **Advisory** | compares declared and dispatched model names; a backend can't attest which model really answered |
+| Agents can't approve, bypass hooks, or edit evidence | **Enforced for Claude Code via hooks; advisory elsewhere** | the PreToolUse guard; approve also needs a TTY. A hook is not an OS sandbox |
+| Artifacts are *correct* | **Not claimed** | gates check form and evidence; the grill and prove approvals are where humans judge truth |
+| Context budgets | **Enforced** (bytes) | `context` fails over `budgets.contextBytes`; token counts shown are estimates (chars/4) |
+
+Multi-model was smoke-tested against real `claude` and `codex` CLIs before release (`doctor --smoke`). CI can't log in to them, so CI tests dispatch against stub adapters. Gemini's adapter is untested.
+
+## Commands
+
+`init · new · status · context · gate · approve · verify · prove · check · learn · dispatch · doctor · hooks`. Run `node factory/lockin.mjs --help`. Every command exits non-zero on failure and prints the fix.
+
+## Layout it installs
+
+```
+AGENTS.md                 L0: iron rules (byte-budgeted)
+CLAUDE.md                 @AGENTS.md
+factory/
+  CONTEXT.md              L1: router
+  config.json             roles, adapters, budgets (human-owned)
+  stages/NN-*/CONTEXT.md  L2: stage contracts
+  reference/              L3: GLOSSARY.md, adr/
+  checks/                 lessons encoded as code
+  runs/NNN-*/             L4: per-run artifacts + hash-chained ledger
+  lockin.mjs, tool/       the vendored CLI (same version in every harness and in CI)
+```
+
+Commit `factory/runs/`. The audit trail is the point.
+
+## Security
+
+Verify commands and checks are code from your repo, and they run with your privileges, just like `npm test`. Read [SECURITY.md](SECURITY.md) before running lockin on a repo you don't trust.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). New behavior needs a test; new rules should be checks, not prose.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

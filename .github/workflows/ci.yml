@@ -1,0 +1,38 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [20, 22]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: git identity for test repos
+        run: |
+          git config --global user.email ci@example.com
+          git config --global user.name ci
+          git config --global init.defaultBranch main
+      - name: unit + e2e tests
+        run: node --test
+      - name: install smoke (init into a fresh repo, doctor, check)
+        shell: bash
+        run: |
+          target="$RUNNER_TEMP/smoke repo"
+          mkdir -p "$target" && git -C "$target" init -q
+          node bin/lockin.mjs init --dir "$target"
+          cd "$target"
+          node factory/lockin.mjs check
+          node factory/lockin.mjs new "smoke"
+          node factory/lockin.mjs status
+          node factory/lockin.mjs doctor || true

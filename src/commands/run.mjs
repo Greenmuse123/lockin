@@ -1,0 +1,217 @@
+// Run lifecycle: new, status, gate, approve, verify, prove.
+import path from 'node:path';
+import { LockinError, findRoot, requireRoot } from '../lib/core.mjs';
+import { STAGES, createRun, listRuns, loadConfig, openRun } from '../lib/factory.mjs';
+import { readLedger } from '../lib/ledger.mjs';
+import {
+  approvalFor, artifactHash, lockedSlices, orderSlices, runSliceVerify, validateStage,
+} from '../lib/gates.mjs';
+import { treeFingerprint } from '../lib/fingerprint.mjs';
+import { checkFiles } from '../lib/checks.mjs';
+
+const CLI = 'node factory/lockin.mjs';
+
+export const NEXT = {
+  '01-grill': 'grill the human until every open question is resolved; write 01-grill/grill.md (skill: lockin-grill)',
+  '02-spec': 'turn the grill into 02-spec/spec.md with checkbox acceptance criteria (skill: lockin-plan)',
+  '03-slice': 'cut tracer-bullet slices into 03-slice/slices.json, each with argv verify commands (skill: lockin-plan)',
+  '04-build': `per slice: write the failing test, \`${CLI} verify --slice <id>\` (RED), implement, verify again (GREEN) (skill: lockin-build)`,
+  '05-prove': `\`${CLI} prove\`, then an independent model writes 05-prove/proof.md + verdict.json (skill: lockin-prove)`,
+  '06-ship': 'commit or open the PR; write 06-ship/ship.md with the SHA or PR URL',
+  '07-retro': 'list every correction in 07-retro/retro.md; encode each as a check (`lockin learn`) or justify prose (skill: lockin-prove)',
+};
+
+function rel(root, p) {
+  return path.relative(root, p).replace(/\\/g, '/');
+}
+
+function setup(flags, io) {
+  const root = requireRoot(io.cwd);
+  const cfg = loadConfig(root);
+  const run = openRun(root, flags.run);
+  return { root, cfg, run };
+}
+
+export async function newRun({ args, io }) {
+  const root = requireRoot(io.cwd);
+  loadConfig(root);
+  const id = createRun(root, args.join(' '));
+  io.out(`created run ${id} at 01-grill`);
+  io.out(`next: ${NEXT['01-grill']}`);
+  return 0;
+}
+
+function summarize(events) {
+  const count = (pred) => events.filter(pred).length;
+  return {
+    gatePasses: count((e) => e.type === 'gate_pass'),
+    gateFails: count((e) => e.type === 'gate_fail'),
+    red: count((e) => e.type === 'verify' && !e.ok),
+    green: count((e) => e.type === 'verify' && e.ok),
+    proofs: count((e) => e.type === 'proof'),
+    dispatches: count((e) => e.type === 'dispatch'),
+    refusals: count((e) => e.type === 'dispatch_refused'),
+  };
+}
+
+export async function status({ flags, io }) {
+  if (flags.brief && !findRoot(io.cwd)) return 0; // SessionStart in a repo without a factory: stay silent
+  const root = requireRoot(io.cwd);
+  if (flags.all) {
+    const runs = listRuns(root).map((id) => {
+      const r = openRun(root, id);
+      return { id, stage: r.stageId, ...summarize(r.events) };
+    });
+    const totals = runs.reduce((t, r) => {
+      for (const k of ['gatePasses', 'gateFails', 'red', 'green', 'proofs', 'dispatches', 'refusals']) t[k] = (t[k] || 0) + r[k];
+      return t;
+    }, {});
+    const lessons = checkFiles(root).length;
+    if (flags.json) { io.out(JSON.stringify({ runs, totals, lessons }, null, 2)); return 0; }
+    if (!runs.length) io.out('no runs yet: lockin new "<what you are building>"');
+    for (const r of runs) io.out(`${r.id.padEnd(40)} ${r.stage.padEnd(9)} gates ${r.gatePasses} pass / ${r.gateFails} fail, verify ${r.red} red / ${r.green} green`);
+    io.out(`\nlearned checks: ${lessons}; gate rework (fails): ${totals.gateFails || 0}; independence refusals: ${totals.refusals || 0}`);
+    return 0;
+  }
+  let run;
+  try {
+    run = openRun(root, flags.run);
+  } catch (e) {
+    if (flags.brief && e.code === 'E_NO_RUN') { io.out('lockin: no active run. Start one: node factory/lockin.mjs new "<title>"'); return 0; }
+    throw e;
+  }
+  const idx = run.stage ? STAGES.indexOf(run.stage) + 1 : 7;
+  if (flags.brief) {
+    io.out(run.stage
+      ? `lockin: run ${run.id} at ${run.stageId} (${idx}/7). Next: ${NEXT[run.stageId]}. Gate: ${CLI} gate`
+      : `lockin: run ${run.id} is done. Start the next: ${CLI} new "<title>"`);
+    return 0;
+  }
+  const proof = run.events.filter((e) => e.type === 'proof').pop();
+  if (flags.json) {
+    io.out(JSON.stringify({ run: run.id, title: run.meta.title, stage: run.stageId, next: NEXT[run.stageId] || null, proof: proof ? proof.hash : null, ...summarize(run.events) }, null, 2));
+    return 0;
+  }
+  io.out(`run ${run.id}: "${run.meta.title}"`);
+  io.out(`stage ${run.stageId}${run.stage ? ` (${idx}/7)` : ''}`);
+  if (run.stage) {
+    io.out(`folder ${rel(root, run.stageDir)}/`);
+    io.out(`next: ${NEXT[run.stageId]}`);
+  }
+  if (run.stageId === '04-build') {
+    const locked = lockedSlices(run);
+    if (!locked.error) {
+      for (const s of orderSlices(locked.slices)) {
+        const ev = run.events.filter((e) => e.type === 'verify' && e.slice === s.id);
+        const mark = ev.some((e) => e.ok) ? (ev.findIndex((e) => !e.ok) > -1 && ev.findIndex((e) => !e.ok) < ev.findIndex((e) => e.ok) ? 'RED->GREEN' : 'GREEN (no RED first)') : ev.length ? 'RED' : 'todo';
+        io.out(`  slice ${s.id.padEnd(28)} ${mark}`);
+      }
+    }
+  }
+  if (proof) io.out(`proof ${proof.hash} (${proof.ok ? 'passed' : 'FAILED'})`);
+  return 0;
+}
+
+export async function gate({ flags, io }) {
+  const { root, cfg, run } = setup(flags, io);
+  if (!run.stage) { io.out(`run ${run.id} is done`); return 0; }
+  const stage = run.stage;
+  const result = await validateStage(root, cfg, run);
+  if (!result.ok) {
+    run.log({ type: 'gate_fail', stage: stage.id, failures: result.failures.length });
+    io.err(`gate ${stage.id}: FAIL (${result.failures.length})`);
+    for (const f of result.failures) io.err(`  - ${f}`);
+    return 1;
+  }
+  if (result.info.commands) {
+    io.out('verify commands locked by this gate (they will run with your privileges):');
+    for (const c of result.info.commands) io.out(`  ${c}`);
+  }
+  if (stage.human && !approvalFor(run, stage)) {
+    io.out(`gate ${stage.id}: PASS, waiting for human approval.`);
+    io.out(`  a human runs, in their own terminal: ${CLI} approve`);
+    return 3;
+  }
+  run.log({ type: 'gate_pass', stage: stage.id, artifactHash: artifactHash(run, stage), ...(result.info.slicesHash ? { slicesHash: result.info.slicesHash } : {}) });
+  const next = STAGES[STAGES.indexOf(stage) + 1];
+  io.out(`gate ${stage.id}: PASS`);
+  io.out(next ? `now at ${next.id}. next: ${NEXT[next.id]}` : `run ${run.id} complete.`);
+  return 0;
+}
+
+export async function approve({ flags, io }) {
+  const { root, cfg, run } = setup(flags, io);
+  const stage = run.stage;
+  if (!stage || !stage.human) throw new LockinError(`stage ${run.stageId} has no human approval step`, 'E_STAGE');
+  const result = await validateStage(root, cfg, run);
+  if (!result.ok) throw new LockinError(`gate ${stage.id} does not pass yet; nothing to approve`, 'E_GATE', `${CLI} gate`);
+  let mode;
+  if (io.isTTY) {
+    io.out(`Approving ${stage.id} for run ${run.id}. Review ${rel(root, path.join(run.dir, stage.id))}/ first.`);
+    const typed = (await io.prompt(`Type the run id (${run.id}) to approve: `)).trim();
+    if (typed !== run.id) { io.err('not approved (run id did not match)'); return 1; }
+    mode = 'interactive';
+  } else if (io.env.LOCKIN_APPROVE_NONINTERACTIVE === '1') {
+    mode = 'noninteractive';
+  } else {
+    throw new LockinError('approve needs an interactive terminal: a human signs off, not an agent', 'E_NOT_TTY',
+      'run it yourself in a terminal (scripted pipelines may set LOCKIN_APPROVE_NONINTERACTIVE=1; it is logged)');
+  }
+  const by = flags.by || io.env.LOCKIN_APPROVER || io.env.USER || io.env.USERNAME || 'unknown';
+  run.log({ type: 'approve', stage: stage.id, artifactHash: artifactHash(run, stage), by, mode });
+  io.out(`approved ${stage.id} by ${by} (${mode}). Now: ${CLI} gate`);
+  return 0;
+}
+
+function printResults(io, label, r) {
+  io.out(`${label}: ${r.ok ? 'GREEN' : 'RED'}`);
+  for (const x of r.results) {
+    io.out(`  $ ${x.argv.join(' ')}  -> exit ${x.code}${x.timedOut ? ' (timed out)' : ''}`);
+    if (x.code !== 0) {
+      const tail = (x.stderr || x.stdout || '').trim().split('\n').slice(-15).join('\n    ');
+      if (tail) io.out(`    ${tail}`);
+    }
+  }
+}
+
+export async function verify({ flags, io }) {
+  const { root, cfg, run } = setup(flags, io);
+  if (run.stageId !== '04-build') throw new LockinError(`verify runs in 04-build; run is at ${run.stageId}`, 'E_STAGE');
+  const locked = lockedSlices(run);
+  if (locked.error) throw new LockinError(locked.error, 'E_SLICES');
+  let targets = orderSlices(locked.slices);
+  if (flags.slice) {
+    targets = targets.filter((s) => s.id === flags.slice);
+    if (!targets.length) throw new LockinError(`no slice "${flags.slice}"`, 'E_USAGE');
+  }
+  let allOk = true;
+  for (const s of targets) {
+    const r = await runSliceVerify(root, cfg, s);
+    run.log({ type: 'verify', slice: s.id, ok: r.ok, slicesHash: locked.hash, results: r.results.map((x) => ({ argv: x.argv, code: x.code })) });
+    printResults(io, `slice ${s.id}`, r);
+    allOk = allOk && r.ok;
+  }
+  return allOk ? 0 : 1;
+}
+
+export async function prove({ flags, io }) {
+  const { root, cfg, run } = setup(flags, io);
+  if (run.stageId !== '05-prove') throw new LockinError(`prove runs in 05-prove; run is at ${run.stageId}`, 'E_STAGE');
+  const locked = lockedSlices(run);
+  if (locked.error) throw new LockinError(locked.error, 'E_SLICES');
+  let ok = true;
+  const summary = [];
+  for (const s of orderSlices(locked.slices)) {
+    const r = await runSliceVerify(root, cfg, s);
+    printResults(io, `slice ${s.id}`, r);
+    summary.push({ slice: s.id, ok: r.ok, results: r.results.map((x) => ({ argv: x.argv, code: x.code, stdout: x.stdout, stderr: x.stderr })) });
+    ok = ok && r.ok;
+  }
+  const fp = treeFingerprint(root);
+  const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, slices: summary });
+  io.out(`proof ${rec.hash} ${ok ? 'PASSED' : 'FAILED'} over ${fp.files} files (${fp.source})`);
+  if (ok) io.out(`verifier: inspect the real behavior, write 05-prove/proof.md, and put "proof": "${rec.hash}" in 05-prove/verdict.json`);
+  return ok ? 0 : 1;
+}
+
+export { readLedger };

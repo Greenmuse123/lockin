@@ -1,0 +1,11 @@
+{
+  "name": "lockin",
+  "owner": { "name": "OWNER" },
+  "plugins": [
+    {
+      "name": "lockin",
+      "source": "./",
+      "description": "A verifiable software factory for coding agents (skills + guard hooks + CLI)."
+    }
+  ]
+}

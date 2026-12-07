@@ -1,0 +1,154 @@
+// Config, stages, and runs. Stage position is DERIVED from the ledger, never stored.
+import fs from 'node:fs';
+import path from 'node:path';
+import { FACTORY_DIR, LockinError, readJson, readText, writeJson, writeText, insideRoot } from './core.mjs';
+import { assertChain, appendEvent } from './ledger.mjs';
+
+export const STAGES = [
+  { id: '01-grill', role: 'griller', artifact: 'grill.md', human: true },
+  { id: '02-spec', role: 'planner', artifact: 'spec.md', human: false },
+  { id: '03-slice', role: 'planner', artifact: 'slices.json', human: false },
+  { id: '04-build', role: 'builder', artifact: null, human: false },
+  { id: '05-prove', role: 'verifier', artifact: 'verdict.json', human: true },
+  { id: '06-ship', role: 'builder', artifact: 'ship.md', human: false },
+  { id: '07-retro', role: 'builder', artifact: 'retro.md', human: false },
+];
+
+export const DONE = 'done';
+
+export const DEFAULT_CONFIG = {
+  version: 1,
+  roles: { griller: 'claude', planner: 'claude', builder: 'claude', verifier: 'codex' },
+  adapters: {
+    claude: { cmd: 'claude', args: ['-p'], model: 'anthropic/claude' },
+    codex: { cmd: 'codex', args: ['exec', '-'], model: 'openai/codex' },
+    gemini: { cmd: 'gemini', args: [], model: 'google/gemini' },
+  },
+  independence: true,
+  budgets: { agentsBytes: 6000, contractBytes: 4000, contextBytes: 60000 },
+  maxProseLessonsPerRun: 1,
+  verifyTimeoutSec: 600,
+  dispatchTimeoutSec: 1800,
+};
+
+const SAFE_ARG = /^[A-Za-z0-9_./:=@,+-]+$/;
+
+export function factoryPath(root, ...parts) {
+  return path.join(root, FACTORY_DIR, ...parts);
+}
+
+export function loadConfig(root) {
+  const raw = readJson(factoryPath(root, 'config.json'));
+  if (!raw) throw new LockinError('factory/config.json missing', 'E_CONFIG', 'run `lockin init`');
+  const cfg = {
+    ...DEFAULT_CONFIG,
+    ...raw,
+    budgets: { ...DEFAULT_CONFIG.budgets, ...(raw.budgets || {}) },
+    roles: { ...DEFAULT_CONFIG.roles, ...(raw.roles || {}) },
+    adapters: raw.adapters || DEFAULT_CONFIG.adapters,
+  };
+  validateConfig(cfg);
+  return cfg;
+}
+
+export function validateConfig(cfg) {
+  const problems = [];
+  for (const [name, a] of Object.entries(cfg.adapters)) {
+    if (!a || typeof a !== 'object') { problems.push(`adapter "${name}" must be an object`); continue; }
+    if (typeof a.cmd !== 'string' || !SAFE_ARG.test(a.cmd)) problems.push(`adapter "${name}".cmd must be a plain command name`);
+    if (!Array.isArray(a.args) || a.args.some((x) => typeof x !== 'string')) problems.push(`adapter "${name}".args must be an array of strings`);
+    else for (const x of a.args) if (!SAFE_ARG.test(x)) problems.push(`adapter "${name}" arg "${x}" has characters outside [A-Za-z0-9_./:=@,+-]`);
+    if (typeof a.model !== 'string' || !a.model.trim()) problems.push(`adapter "${name}".model must name the model (e.g. "openai/gpt-x")`);
+  }
+  for (const [role, adapter] of Object.entries(cfg.roles)) {
+    if (!cfg.adapters[adapter]) problems.push(`role "${role}" uses unknown adapter "${adapter}"`);
+  }
+  if (problems.length) throw new LockinError(`invalid factory/config.json:\n  - ${problems.join('\n  - ')}`, 'E_CONFIG');
+}
+
+export function normalizeModel(model) {
+  return String(model).trim().toLowerCase();
+}
+
+// ---------- runs ----------
+
+export function runsDir(root) {
+  return factoryPath(root, 'runs');
+}
+
+export function listRuns(root) {
+  const dir = runsDir(root);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && /^\d{3,}-/.test(d.name))
+    .map((d) => d.name)
+    .sort();
+}
+
+export function slugify(title) {
+  const slug = title
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return slug || 'run';
+}
+
+export function createRun(root, title) {
+  if (!title || !title.trim()) throw new LockinError('a run needs a title', 'E_USAGE', 'lockin new "add password reset"');
+  const runs = listRuns(root);
+  const next = runs.length ? parseInt(runs[runs.length - 1], 10) + 1 : 1;
+  const id = `${String(next).padStart(3, '0')}-${slugify(title)}`;
+  const dir = path.join(runsDir(root), id);
+  for (const s of STAGES) fs.mkdirSync(path.join(dir, s.id), { recursive: true });
+  writeJson(path.join(dir, 'run.json'), { id, title: title.trim(), created: new Date().toISOString() });
+  appendEvent(path.join(dir, 'ledger.ndjson'), { type: 'run_created', run: id, title: title.trim() });
+  writeText(path.join(runsDir(root), 'CURRENT'), id + '\n');
+  return id;
+}
+
+export function resolveRunId(root, requested) {
+  if (requested) {
+    const match = listRuns(root).find((r) => r === requested || r.startsWith(requested + '-') || r.split('-')[0] === requested);
+    if (!match) throw new LockinError(`no run "${requested}"`, 'E_NO_RUN', 'lockin status --all');
+    return match;
+  }
+  const current = readText(path.join(runsDir(root), 'CURRENT'));
+  const id = current && current.trim();
+  if (!id || !listRuns(root).includes(id)) {
+    throw new LockinError('no current run', 'E_NO_RUN', 'lockin new "<what you are building>"');
+  }
+  return id;
+}
+
+export function openRun(root, requested) {
+  const id = resolveRunId(root, requested);
+  const dir = insideRoot(root, path.join(FACTORY_DIR, 'runs', id));
+  const ledgerFile = path.join(dir, 'ledger.ndjson');
+  const events = assertChain(ledgerFile);
+  const meta = readJson(path.join(dir, 'run.json')) || { id };
+  const passed = new Set(events.filter((e) => e.type === 'gate_pass').map((e) => e.stage));
+  const stage = STAGES.find((s) => !passed.has(s.id));
+  return {
+    id,
+    dir,
+    meta,
+    ledgerFile,
+    events,
+    stage: stage || null,
+    stageId: stage ? stage.id : DONE,
+    stageDir: stage ? path.join(dir, stage.id) : null,
+    log(event) {
+      const rec = appendEvent(ledgerFile, { run: id, ...event });
+      this.events.push(rec);
+      return rec;
+    },
+  };
+}
+
+export function stageById(id) {
+  return STAGES.find((s) => s.id === id) || null;
+}

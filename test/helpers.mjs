@@ -1,0 +1,152 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Writable } from 'node:stream';
+import { main } from '../src/cli.mjs';
+
+export function tmpDir(prefix = 'lockin test ') {
+  // A space in the path on purpose: every path in lockin must survive it.
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function sink(chunks) {
+  return new Writable({ write(c, _e, cb) { chunks.push(c.toString()); cb(); } });
+}
+
+/** Run the CLI in-process. Returns { code, out, err }. */
+export async function cli(cwd, args, opts = {}) {
+  const out = [];
+  const err = [];
+  const code = await main(args, {
+    cwd,
+    env: { ...process.env, ...(opts.env || {}) },
+    out: (s) => out.push(s),
+    err: (s) => err.push(s),
+    stdout: sink(out),
+    stderr: sink(err),
+    isTTY: Boolean(opts.isTTY),
+    readStdin: async () => opts.stdin || '',
+    prompt: async () => opts.answer || '',
+  });
+  return { code, out: out.join('\n'), err: err.join('\n') };
+}
+
+export function git(cwd, ...args) {
+  return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+}
+
+/** A fresh git repo with the factory installed. */
+export async function repo({ adapters } = {}) {
+  const dir = tmpDir();
+  git(dir, 'init', '-q');
+  git(dir, 'config', 'user.email', 'test@example.com');
+  git(dir, 'config', 'user.name', 'lockin test');
+  git(dir, 'config', 'commit.gpgsign', 'false');
+  const r = await cli(dir, ['init', ...(adapters ? ['--adapters', adapters] : [])]);
+  if (r.code !== 0) throw new Error(`init failed: ${r.err}`);
+  return dir;
+}
+
+export function write(dir, rel, content) {
+  const p = path.join(dir, rel);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, content);
+  return p;
+}
+
+export function read(dir, rel) {
+  return fs.readFileSync(path.join(dir, rel), 'utf8');
+}
+
+export function runDir(dir) {
+  const id = fs.readFileSync(path.join(dir, 'factory', 'runs', 'CURRENT'), 'utf8').trim();
+  return path.join('factory', 'runs', id);
+}
+
+export const APPROVE_ENV = { LOCKIN_APPROVE_NONINTERACTIVE: '1', LOCKIN_APPROVER: 'tester' };
+
+export const GRILL = `# Grill: greeting
+## Intent
+A greet(name) function.
+## Decisions
+- D1: greet returns "Hello, <name>!". Why: simplest useful behavior.
+## Open questions
+none
+`;
+
+export const SPEC = `# Spec: greeting
+## Problem
+No greeting exists.
+## Goals
+- greet(name) returns a greeting
+## Non-goals
+- localization
+## Acceptance criteria
+- [ ] greet("Ada") returns "Hello, Ada!"
+`;
+
+export const SLICES = {
+  slices: [
+    {
+      id: 'greet',
+      title: 'greet(name)',
+      blocked_by: [],
+      files: ['greet.mjs', 'greet.test.mjs'],
+      acceptance: ['greet("Ada") returns "Hello, Ada!"'],
+      verify: [['node', '--test', 'greet.test.mjs']],
+    },
+  ],
+};
+
+export const TEST_SRC = `import test from 'node:test';
+import assert from 'node:assert';
+import { greet } from './greet.mjs';
+test('greets', () => assert.strictEqual(greet('Ada'), 'Hello, Ada!'));
+`;
+
+/** Drive a fresh repo to the start of the given stage, the honest way. */
+export async function advanceTo(dir, stageId) {
+  const order = ['01-grill', '02-spec', '03-slice', '04-build', '05-prove', '06-ship', '07-retro', 'done'];
+  const target = order.indexOf(stageId);
+  await cli(dir, ['new', 'greeting']);
+  const rd = runDir(dir);
+  const step = async (i) => {
+    const r = await cli(dir, ['gate'], { env: APPROVE_ENV });
+    if (r.code !== 0 && r.code !== 3) throw new Error(`gate ${order[i]} failed: ${r.err}`);
+    if (r.code === 3) {
+      const a = await cli(dir, ['approve'], { env: APPROVE_ENV });
+      if (a.code !== 0) throw new Error(`approve failed: ${a.err}`);
+      const g = await cli(dir, ['gate']);
+      if (g.code !== 0) throw new Error(`gate after approve failed: ${g.err}`);
+    }
+  };
+  for (let i = 0; i < target; i++) {
+    const s = order[i];
+    if (s === '01-grill') write(dir, `${rd}/01-grill/grill.md`, GRILL);
+    if (s === '02-spec') write(dir, `${rd}/02-spec/spec.md`, SPEC);
+    if (s === '03-slice') write(dir, `${rd}/03-slice/slices.json`, JSON.stringify(SLICES, null, 2));
+    if (s === '04-build') {
+      write(dir, 'greet.test.mjs', TEST_SRC);
+      write(dir, 'greet.mjs', 'export const greet = () => "";\n');
+      await cli(dir, ['verify', '--slice', 'greet']); // RED
+      write(dir, 'greet.mjs', 'export const greet = (n) => `Hello, ${n}!`;\n');
+      const v = await cli(dir, ['verify', '--slice', 'greet']); // GREEN
+      if (v.code !== 0) throw new Error(`verify green failed: ${v.out}`);
+    }
+    if (s === '05-prove') {
+      const p = await cli(dir, ['prove']);
+      const hash = p.out.match(/proof ([0-9a-f]{64})/)[1];
+      write(dir, `${rd}/05-prove/proof.md`, '# Proof\n- greet("Ada") checked by running node: Hello, Ada!\n');
+      write(dir, `${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'anthropic/claude', verifier_model: 'openai/codex' }));
+    }
+    if (s === '06-ship') {
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-q', '-m', 'greet');
+      write(dir, `${rd}/06-ship/ship.md`, `# Ship\nCommit ${git(dir, 'rev-parse', 'HEAD')}\n`);
+    }
+    if (s === '07-retro') write(dir, `${rd}/07-retro/retro.md`, '# Retro\n## Corrections\nnone\n');
+    await step(i);
+  }
+  return rd;
+}

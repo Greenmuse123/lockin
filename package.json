@@ -1,0 +1,26 @@
+{
+  "name": "lockin",
+  "version": "0.1.0",
+  "description": "A verifiable software factory for coding agents: grill the plan, build in proven slices, turn every correction into a check.",
+  "type": "module",
+  "bin": {
+    "lockin": "bin/lockin.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "template",
+    "skills",
+    "hooks",
+    ".claude-plugin"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "node bin/lockin.mjs check"
+  },
+  "keywords": ["ai", "agents", "claude-code", "codex", "verification", "tdd", "icm", "skills"],
+  "license": "MIT"
+}

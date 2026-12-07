@@ -1,0 +1,29 @@
+---
+stage: 05-prove
+role: verifier
+inputs:
+  - {run}/02-spec/spec.md
+  - {run}/03-slice/slices.json
+  - {run}/05-prove/?
+---
+# 05-prove: an independent model proves it works
+
+You are not the builder. Assume nothing the builder said is true.
+
+## Process
+1. `node factory/lockin.mjs prove` re-runs every slice and fingerprints the tree. Note the proof hash it prints.
+2. Check each acceptance criterion against the **real artifact**: run the program, call the endpoint, read the actual output. A test passing is necessary, not sufficient.
+3. Look for what the slices missed: unhandled inputs, error paths, criteria nobody tested.
+4. Any code change makes the proof stale. Send it back (REWORK); don't fix it yourself.
+
+## Outputs
+`proof.md`: each criterion, how you checked it, and what you observed (commands and output excerpts).
+`verdict.json`:
+```json
+{ "verdict": "SHIP", "proof": "<hash from prove>",
+  "builder_model": "anthropic/claude", "verifier_model": "openai/codex",
+  "notes": "one line" }
+```
+
+## Gate
+The latest proof passed and matches the current tree. The verdict is SHIP and cites that proof. The two models differ. **Human approval.**

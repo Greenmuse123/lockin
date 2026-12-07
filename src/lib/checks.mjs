@@ -1,0 +1,158 @@
+// Corrections-as-checks. A lesson that can be checked lives here as code, not as prose.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseFrontMatter, readText, writeText } from './core.mjs';
+import { readLedger, verifyChain } from './ledger.mjs';
+import { factoryPath, listRuns, runsDir } from './factory.mjs';
+
+export const STUB_MARKER = 'LOCKIN_STUB';
+
+function normalizeResult(r) {
+  if (typeof r === 'boolean') return { ok: r, message: r ? 'ok' : 'failed' };
+  if (r && typeof r === 'object') return { ok: Boolean(r.ok), message: r.message || (r.ok ? 'ok' : 'failed') };
+  return { ok: false, message: `check returned ${JSON.stringify(r)}; expected { ok, message }` };
+}
+
+export function builtinChecks(cfg) {
+  return [
+    {
+      id: 'agents-budget',
+      why: 'L0 prose is the weakest enforcement layer; keep it small so rules migrate into checks.',
+      builtin: true,
+      run(root) {
+        const p = path.join(root, 'AGENTS.md');
+        if (!fs.existsSync(p)) return { ok: false, message: 'AGENTS.md missing (run lockin init)' };
+        const bytes = fs.statSync(p).size;
+        return { ok: bytes <= cfg.budgets.agentsBytes, message: `AGENTS.md ${bytes}/${cfg.budgets.agentsBytes} bytes` };
+      },
+    },
+    {
+      id: 'contracts-valid',
+      why: 'Every stage contract must parse and stay inside its byte budget.',
+      builtin: true,
+      run(root) {
+        const dir = factoryPath(root, 'stages');
+        if (!fs.existsSync(dir)) return { ok: false, message: 'factory/stages missing' };
+        const problems = [];
+        for (const d of fs.readdirSync(dir)) {
+          const p = path.join(dir, d, 'CONTEXT.md');
+          if (!fs.existsSync(p)) { problems.push(`${d}: CONTEXT.md missing`); continue; }
+          const bytes = fs.statSync(p).size;
+          if (bytes > cfg.budgets.contractBytes) problems.push(`${d}: ${bytes} bytes > ${cfg.budgets.contractBytes}`);
+          try { parseFrontMatter(readText(p)); } catch (e) { problems.push(`${d}: ${e.message}`); }
+        }
+        return { ok: problems.length === 0, message: problems.length ? problems.join('; ') : 'all contracts parse and fit budget' };
+      },
+    },
+    {
+      id: 'ledgers-intact',
+      why: 'Run ledgers are evidence; a broken hash chain means someone edited history.',
+      builtin: true,
+      run(root) {
+        const broken = [];
+        for (const id of listRuns(root)) {
+          const res = verifyChain(readLedger(path.join(runsDir(root), id, 'ledger.ndjson')));
+          if (!res.ok) broken.push(`${id} (event ${res.index + 1})`);
+        }
+        return { ok: broken.length === 0, message: broken.length ? `chain broken: ${broken.join(', ')}` : 'all ledgers verify' };
+      },
+    },
+  ];
+}
+
+export function checkFiles(root) {
+  const dir = factoryPath(root, 'checks');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.mjs') && !f.startsWith('_')).sort().map((f) => path.join(dir, f));
+}
+
+export async function loadCheck(file) {
+  const mod = await import(`${pathToFileURL(file).href}?v=${Date.now()}`);
+  const c = mod.default && typeof mod.default === 'object' ? mod.default : mod;
+  const id = c.id || path.basename(file, '.mjs');
+  return {
+    id,
+    why: c.why || '',
+    run: c.run,
+    examples: c.examples || null,
+    file,
+    stub: readText(file).includes(STUB_MARKER),
+  };
+}
+
+export async function runCheck(check, root) {
+  if (typeof check.run !== 'function') return { ok: false, message: 'check has no run(root) function' };
+  try {
+    return normalizeResult(await check.run(root));
+  } catch (e) {
+    return { ok: false, message: `threw: ${e.message}` };
+  }
+}
+
+function materialize(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-selftest-'));
+  for (const [rel, content] of Object.entries(files || {})) writeText(path.join(dir, rel), content);
+  return dir;
+}
+
+/** A real lesson must fail on its bad example and pass on its good example. */
+export async function selfTest(check) {
+  if (check.stub) return { ok: false, message: `still a stub (remove ${STUB_MARKER} once implemented)` };
+  const ex = check.examples;
+  if (!ex || !ex.fail || !ex.pass) return { ok: false, message: 'missing examples.fail and examples.pass' };
+  const failDir = materialize(ex.fail.files);
+  const passDir = materialize(ex.pass.files);
+  try {
+    const onFail = await runCheck(check, failDir);
+    const onPass = await runCheck(check, passDir);
+    if (onFail.ok) return { ok: false, message: 'passed on examples.fail (the check does not catch the mistake)' };
+    if (!onPass.ok) return { ok: false, message: `failed on examples.pass: ${onPass.message}` };
+    return { ok: true, message: 'fails on the bad example, passes on the good one' };
+  } finally {
+    fs.rmSync(failDir, { recursive: true, force: true });
+    fs.rmSync(passDir, { recursive: true, force: true });
+  }
+}
+
+/** Run every check. Returns [{ id, ok, message, builtin, selfTest? }]. */
+export async function runAllChecks(root, cfg, { withSelfTest = false } = {}) {
+  const results = [];
+  for (const c of builtinChecks(cfg)) results.push({ id: c.id, builtin: true, ...normalizeResult(c.run(root)) });
+  for (const file of checkFiles(root)) {
+    let check;
+    try {
+      check = await loadCheck(file);
+    } catch (e) {
+      results.push({ id: path.basename(file), ok: false, message: `failed to load: ${e.message}` });
+      continue;
+    }
+    const r = { id: check.id, ...(await runCheck(check, root)) };
+    if (withSelfTest) r.selfTest = await selfTest(check);
+    results.push(r);
+  }
+  return results;
+}
+
+export function stubSource(id, why) {
+  return `// ${STUB_MARKER}: replace run() and the examples, then delete this marker line.
+// Lesson: ${why.replace(/\n/g, ' ')}
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const id = ${JSON.stringify(id)};
+export const why = ${JSON.stringify(why)};
+
+/** Return { ok, message }. root is the repo root (or a self-test fixture directory). */
+export function run(root) {
+  return { ok: false, message: 'not implemented yet: encode the lesson as a check' };
+}
+
+// self-test: run() must FAIL on examples.fail and PASS on examples.pass.
+export const examples = {
+  fail: { files: { 'example.txt': 'the mistake' } },
+  pass: { files: { 'example.txt': 'the fix' } },
+};
+`;
+}

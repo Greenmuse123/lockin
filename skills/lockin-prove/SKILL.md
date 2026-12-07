@@ -1,0 +1,25 @@
+---
+name: lockin-prove
+description: Independently verify a build against the real artifact, write proof.md and verdict.json, ship with evidence, and turn every correction into a self-tested check. Use at stages 05-prove, 06-ship, 07-retro, when asked to review or verify work, or when the user corrects the agent.
+---
+
+# lockin-prove: trust comes from evidence, and lessons become structure
+
+## 05-prove (you are the verifier, not the builder)
+Run it on a different model from the builder: `node factory/lockin.mjs dispatch verifier`.
+1. `node factory/lockin.mjs prove` re-runs every slice and fingerprints the tree. Copy the proof hash.
+2. For every acceptance criterion, check the **real thing**: run the CLI, hit the endpoint, open the page, read the actual output. A passing test is necessary, not sufficient.
+3. Hunt for what nobody tested: error paths, empty and huge inputs, criteria with no slice.
+4. If anything is wrong, the verdict is REWORK with specifics. Don't patch it yourself; any edit makes the proof stale.
+5. Write `proof.md` (criterion → how checked → what you saw) and `verdict.json`: `{"verdict":"SHIP|REWORK","proof":"<hash>","builder_model":"...","verifier_model":"...","notes":"..."}`.
+6. Gate. When it passes, the human reviews and approves.
+
+## 06-ship
+Commit with hooks on, or open the PR with the proof summary. Write `ship.md` with the SHA or URL. Gate.
+
+## 07-retro: make the factory stricter
+List every correction from the run: pushback, REWORK, failed gates, your own repeated slips. For each one:
+- **Checkable?** `node factory/lockin.mjs learn <id> --why "<correction>"`. Implement `run(root)`, an `examples.fail` it catches, and an `examples.pass` it accepts. Delete the stub marker. `node factory/lockin.mjs check --self-test` must pass.
+- **Needs judgment?** `prose: <why it can't be a check>`. This is capped per run, on purpose.
+
+`retro.md` → `## Corrections` → one item per line ending in `check: <id>` or `prose: <why>`, or `none`. Gate. The run is done.

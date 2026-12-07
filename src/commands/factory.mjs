@@ -1,0 +1,400 @@
+// Factory-level commands: init, context, check, learn, doctor, hooks, guard.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  FACTORY_DIR, LockinError, estimateTokens, insideRoot, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
+} from '../lib/core.mjs';
+import { DEFAULT_CONFIG, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
+import { appendEvent } from '../lib/ledger.mjs';
+import { runAllChecks, stubSource } from '../lib/checks.mjs';
+import { lockedSlices } from '../lib/gates.mjs';
+import { resolveCommand, runArgv } from '../lib/exec.mjs';
+
+export const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const MARK_START = '<!-- lockin:start -->';
+const MARK_END = '<!-- lockin:end -->';
+const CLI = 'node factory/lockin.mjs';
+
+// ---------- init ----------
+
+function listTree(dir, base = dir) {
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const abs = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...listTree(abs, base));
+    else out.push(path.relative(base, abs).replace(/\\/g, '/'));
+  }
+  return out.sort();
+}
+
+function buildConfig(flags) {
+  const cfg = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+  if (flags.adapters) {
+    const names = String(flags.adapters).split(',').map((s) => s.trim()).filter(Boolean);
+    for (const n of names) if (!cfg.adapters[n]) throw new LockinError(`unknown adapter "${n}" (known: ${Object.keys(cfg.adapters).join(', ')})`, 'E_USAGE');
+    const [builder, verifier = builder] = names;
+    cfg.roles = { griller: builder, planner: builder, builder, verifier };
+    if (builder === verifier) cfg.independence = false;
+  }
+  validateConfig(cfg);
+  return cfg;
+}
+
+/** Compute every write first, so conflicts are reported and failures roll back. */
+function planInit(target, flags) {
+  const tpl = path.join(PKG_ROOT, 'template');
+  const plan = [];
+  const add = (rel, content, mode) => plan.push({ rel, abs: path.join(target, rel), content, mode });
+
+  for (const rel of listTree(tpl)) {
+    const content = fs.readFileSync(path.join(tpl, rel), 'utf8');
+    if (rel === 'AGENTS.md') add(rel, content, 'block');
+    else add(rel, content, 'create');
+  }
+  add('factory/config.json', JSON.stringify(buildConfig(flags), null, 2) + '\n', 'create');
+  for (const rel of listTree(path.join(PKG_ROOT, 'src'))) {
+    add(`factory/tool/src/${rel}`, fs.readFileSync(path.join(PKG_ROOT, 'src', rel), 'utf8'), 'tool');
+  }
+  add('CLAUDE.md', '@AGENTS.md\n', 'import');
+  if (flags.gemini) add('GEMINI.md', '@AGENTS.md\n', 'import');
+  return plan;
+}
+
+function blockOf(content) {
+  return `${MARK_START}\n${content.trim()}\n${MARK_END}\n`;
+}
+
+export async function init({ flags, io }) {
+  const target = path.resolve(io.cwd, flags.dir || '.');
+  if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) throw new LockinError(`not a directory: ${target}`, 'E_USAGE');
+  const plan = planInit(target, flags);
+  const report = { created: [], appended: [], updated: [], kept: [] };
+  const created = [];
+  const backups = new Map();
+  try {
+    for (const item of plan) {
+      const existing = fs.existsSync(item.abs) ? fs.readFileSync(item.abs, 'utf8') : null;
+      if (existing === null) {
+        writeText(item.abs, item.mode === 'block' ? blockOf(item.content) : item.content);
+        created.push(item.abs);
+        report.created.push(item.rel);
+        continue;
+      }
+      if (item.mode === 'block') {
+        const has = existing.includes(MARK_START) && existing.includes(MARK_END);
+        if (!has) {
+          backups.set(item.abs, existing);
+          fs.writeFileSync(item.abs, `${existing.replace(/\s*$/, '')}\n\n${blockOf(item.content)}`);
+          report.appended.push(item.rel);
+        } else if (flags.upgrade) {
+          backups.set(item.abs, existing);
+          const re = new RegExp(`${MARK_START}[\\s\\S]*?${MARK_END}\\n?`);
+          fs.writeFileSync(item.abs, existing.replace(re, blockOf(item.content)));
+          report.updated.push(item.rel);
+        } else report.kept.push(item.rel);
+      } else if (item.mode === 'import') {
+        if (/^@AGENTS\.md\s*$/m.test(existing)) report.kept.push(item.rel);
+        else {
+          backups.set(item.abs, existing);
+          fs.writeFileSync(item.abs, `${existing.replace(/\s*$/, '')}\n\n@AGENTS.md\n`);
+          report.appended.push(item.rel);
+        }
+      } else if (item.mode === 'tool' && flags.upgrade && existing !== item.content) {
+        backups.set(item.abs, existing);
+        fs.writeFileSync(item.abs, item.content);
+        report.updated.push(item.rel);
+      } else {
+        report.kept.push(item.rel);
+      }
+    }
+  } catch (e) {
+    for (const f of created.reverse()) fs.rmSync(f, { force: true });
+    for (const [f, content] of backups) fs.writeFileSync(f, content);
+    throw new LockinError(`init failed and was rolled back: ${e.message}`, 'E_INIT');
+  }
+  const show = (label, list) => { if (list.length) io.out(`${label} (${list.length}): ${list.filter((r) => !r.startsWith('factory/tool/')).join(', ')}${list.some((r) => r.startsWith('factory/tool/')) ? ' + factory/tool/**' : ''}`); };
+  show('created', report.created);
+  show('appended', report.appended);
+  show('updated', report.updated);
+  show('kept (already present)', report.kept);
+  const staleTool = report.kept.some((r) => r.startsWith('factory/tool/')) && !flags.upgrade;
+  if (staleTool) io.out('note: factory/tool already existed and was kept; run init --upgrade to replace it with this version');
+  io.out(`\nnext:\n  ${CLI} doctor\n  ${CLI} hooks install\n  ${CLI} new "<what you are building>"`);
+  return 0;
+}
+
+// ---------- context ----------
+
+function collectInput(root, runDir, spec) {
+  const optional = spec.endsWith('?');
+  const raw = optional ? spec.slice(0, -1) : spec;
+  const relPath = raw.replace('{run}', path.relative(root, runDir).replace(/\\/g, '/'));
+  const abs = insideRoot(root, relPath);
+  if (!fs.existsSync(abs)) {
+    if (optional) return [];
+    throw new LockinError(`required input missing: ${relPath}`, 'E_INPUT', 'produce it in the earlier stage, or mark the input optional with "?" in the contract');
+  }
+  if (fs.statSync(abs).isDirectory()) {
+    return fs.readdirSync(abs)
+      .filter((f) => /\.(md|json|txt)$/.test(f))
+      .sort()
+      .map((f) => ({ rel: `${relPath.replace(/\/$/, '')}/${f}`, text: readText(path.join(abs, f)) }));
+  }
+  return [{ rel: relPath, text: readText(abs) }];
+}
+
+/** The scoped context for a stage: its contract plus exactly the inputs it declares. */
+export function buildContext(root, cfg, run, stageId, sliceId) {
+  const stage = stageById(stageId);
+  if (!stage) throw new LockinError(`unknown stage "${stageId}"`, 'E_USAGE');
+  const contractRel = `${FACTORY_DIR}/stages/${stageId}/CONTEXT.md`;
+  const contract = readText(path.join(root, contractRel));
+  if (contract === null) throw new LockinError(`missing contract ${contractRel}`, 'E_CONTRACT', 'lockin init');
+  const { data, body } = parseFrontMatter(contract);
+  const parts = [{ rel: contractRel, text: body }];
+  for (const spec of data.inputs || []) parts.push(...collectInput(root, run.dir, String(spec)));
+  if (sliceId) {
+    const locked = lockedSlices(run);
+    if (locked.error) throw new LockinError(locked.error, 'E_SLICES');
+    const slice = locked.slices.find((s) => s.id === sliceId);
+    if (!slice) throw new LockinError(`no slice "${sliceId}"`, 'E_USAGE');
+    parts.push({ rel: `slice ${sliceId}`, text: JSON.stringify(slice, null, 2) });
+  }
+  const outDir = path.relative(root, path.join(run.dir, stageId)).replace(/\\/g, '/');
+  const header = `# lockin context: run ${run.id}, stage ${stageId}${sliceId ? `, slice ${sliceId}` : ''}\nWrite this stage's outputs into ${outDir}/. Use \`${CLI}\` for every deterministic step.\n`;
+  const text = header + parts.map((p) => `\n===== ${p.rel} =====\n${p.text.trim()}\n`).join('');
+  const bytes = Buffer.byteLength(text);
+  if (bytes > cfg.budgets.contextBytes) {
+    const biggest = parts.map((p) => ({ rel: p.rel, bytes: Buffer.byteLength(p.text) })).sort((a, b) => b.bytes - a.bytes).slice(0, 3);
+    throw new LockinError(
+      `context for ${stageId} is ${bytes} bytes, over the ${cfg.budgets.contextBytes}-byte budget (largest: ${biggest.map((b) => `${b.rel} ${b.bytes}`).join(', ')})`,
+      'E_BUDGET',
+      'trim the inputs or narrow the contract; raise budgets.contextBytes only on purpose',
+    );
+  }
+  return { text, bytes, tokens: estimateTokens(text), files: parts.length };
+}
+
+export async function context({ flags, io }) {
+  const root = requireRoot(io.cwd);
+  const cfg = loadConfig(root);
+  const run = openRun(root, flags.run);
+  const stageId = flags.stage || run.stageId;
+  if (stageId === 'done') throw new LockinError('run is done; pass --stage', 'E_USAGE');
+  const ctx = buildContext(root, cfg, run, stageId, flags.slice);
+  io.out(ctx.text);
+  io.err(`[lockin] ${ctx.files} parts, ${ctx.bytes}/${cfg.budgets.contextBytes} bytes, ~${ctx.tokens} tokens (estimate: chars/4)`);
+  return 0;
+}
+
+// ---------- check / learn ----------
+
+export async function check({ flags, io }) {
+  const root = requireRoot(io.cwd);
+  const cfg = loadConfig(root);
+  const results = await runAllChecks(root, cfg, { withSelfTest: Boolean(flags['self-test']) });
+  const failed = results.filter((r) => !r.ok || (r.selfTest && !r.selfTest.ok));
+  if (flags.json) io.out(JSON.stringify({ ok: failed.length === 0, results }, null, 2));
+  else {
+    for (const r of results) {
+      io.out(`${r.ok ? 'PASS' : 'FAIL'}  ${r.id.padEnd(28)} ${r.message}`);
+      if (r.selfTest) io.out(`      self-test ${r.selfTest.ok ? 'PASS' : 'FAIL'}: ${r.selfTest.message}`);
+    }
+    io.out(`${results.length - failed.length}/${results.length} checks passed`);
+  }
+  return failed.length ? 1 : 0;
+}
+
+export async function learn({ args, flags, io }) {
+  const root = requireRoot(io.cwd);
+  const id = args[0];
+  if (!id || !/^[a-z0-9][a-z0-9-]*$/.test(id)) throw new LockinError('learn needs a kebab-case id', 'E_USAGE', `${CLI} learn no-default-exports --why "agents kept adding default exports"`);
+  if (!flags.why || flags.why === true) throw new LockinError('learn needs --why "<the correction, in one line>"', 'E_USAGE');
+  const file = factoryPath(root, 'checks', `${id}.mjs`);
+  if (fs.existsSync(file)) throw new LockinError(`check ${id} already exists: ${path.relative(root, file)}`, 'E_EXISTS');
+  writeText(file, stubSource(id, String(flags.why)));
+  appendEvent(factoryPath(root, 'lessons.ndjson'), { type: 'lesson', id, why: String(flags.why) });
+  io.out(`created ${path.relative(root, file).replace(/\\/g, '/')} (a failing stub)`);
+  io.out('next: implement run(root) and both examples, delete the LOCKIN_STUB line, then:');
+  io.out(`  ${CLI} check --self-test`);
+  return 0;
+}
+
+// ---------- doctor ----------
+
+export async function doctor({ flags, io }) {
+  const lines = [];
+  const add = (level, msg, fix) => lines.push({ level, msg, fix });
+  const major = Number(process.versions.node.split('.')[0]);
+  add(major >= 20 ? 'ok' : 'fail', `node ${process.versions.node}`, major >= 20 ? null : 'install Node.js 20 or newer');
+  let root = null;
+  let cfg = null;
+  try {
+    root = requireRoot(io.cwd);
+    add('ok', `factory at ${root}`);
+  } catch (e) {
+    add('fail', e.message, e.fix);
+  }
+  if (root) {
+    try {
+      cfg = loadConfig(root);
+      add('ok', 'factory/config.json valid');
+    } catch (e) {
+      add('fail', e.message, e.fix);
+    }
+    add(fs.existsSync(path.join(root, 'AGENTS.md')) ? 'ok' : 'fail', 'AGENTS.md present', 'lockin init');
+    const pre = gitHooksDir(root);
+    const hook = pre && readText(path.join(pre, 'pre-commit'));
+    add(hook && hook.includes('lockin') ? 'ok' : 'warn', 'git pre-commit runs lockin check', `${CLI} hooks install --git`);
+    const settings = readJson(path.join(root, '.claude', 'settings.json'));
+    add(hasHookCommand(settings, 'PreToolUse', GUARD_CMD) ? 'ok' : 'warn', 'Claude Code guard hook installed', `${CLI} hooks install --claude (or install the lockin plugin)`);
+  }
+  if (cfg) {
+    const used = [...new Set(Object.values(cfg.roles))];
+    for (const name of used) {
+      const a = cfg.adapters[name];
+      const found = resolveCommand(a.cmd, io.env);
+      add(found ? 'ok' : 'warn', `adapter ${name}: ${a.cmd} ${found ? `at ${found}` : 'not on PATH'}`, found ? null : `install ${a.cmd}, or point roles at another adapter in factory/config.json`);
+    }
+    const b = cfg.adapters[cfg.roles.builder];
+    const v = cfg.adapters[cfg.roles.verifier];
+    if (normalizeModel(b.model) === normalizeModel(v.model)) {
+      add(cfg.independence ? 'fail' : 'warn', `builder and verifier share model "${b.model}"`, 'set roles.verifier to a different adapter (independent verification)');
+    } else add('ok', `independent verifier: ${v.model} checks ${b.model}`);
+    if (flags.smoke) {
+      for (const name of used) {
+        const a = cfg.adapters[name];
+        const t0 = Date.now();
+        let r;
+        try {
+          r = await runArgv([a.cmd, ...a.args], { cwd: root, input: 'Reply with exactly LOCKIN_SMOKE_OK and nothing else.\n', timeoutSec: 240, env: io.env });
+        } catch (e) {
+          add('fail', `smoke ${name}: ${e.message}`, e.fix);
+          continue;
+        }
+        const secs = ((Date.now() - t0) / 1000).toFixed(1);
+        const ok = r.code === 0 && r.fullStdout.includes('LOCKIN_SMOKE_OK');
+        add(ok ? 'ok' : 'fail', `smoke ${name} (${a.model}): exit ${r.code}, ${secs}s${ok ? ', answered' : `, stderr: ${r.stderr.trim().split('\n').slice(-2).join(' | ')}`}`, ok ? null : `run "${a.cmd}" yourself once to log in, then retry`);
+      }
+    }
+  }
+  for (const l of lines) {
+    io.out(`${l.level.toUpperCase().padEnd(4)}  ${l.msg}`);
+    if (l.fix && l.level !== 'ok') io.out(`      fix: ${l.fix}`);
+  }
+  return lines.some((l) => l.level === 'fail') ? 1 : 0;
+}
+
+// ---------- hooks ----------
+
+function gitHooksDir(root) {
+  try {
+    const out = execFileSync('git', ['rev-parse', '--git-path', 'hooks'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    return path.resolve(root, out);
+  } catch {
+    return null;
+  }
+}
+
+const PRE_COMMIT = `#!/bin/sh
+# lockin: every commit must pass the factory checks (built-in + learned).
+exec node factory/lockin.mjs check
+`;
+
+function hasHookCommand(settings, event, command) {
+  const list = (settings && settings.hooks && settings.hooks[event]) || [];
+  return list.some((e) => (e.hooks || []).some((h) => h.command === command));
+}
+
+export const GUARD_CMD = 'node "$CLAUDE_PROJECT_DIR/factory/lockin.mjs" guard';
+export const BRIEF_CMD = 'node "$CLAUDE_PROJECT_DIR/factory/lockin.mjs" status --brief';
+
+export async function hooks({ args, flags, io }) {
+  if (args[0] !== 'install') throw new LockinError('usage: lockin hooks install [--git] [--claude]', 'E_USAGE');
+  const root = requireRoot(io.cwd);
+  const both = !flags.git && !flags.claude;
+  let code = 0;
+  if (flags.git || both) {
+    const dir = gitHooksDir(root);
+    if (!dir) { io.err('git: not a git repository; skipped'); code = 1; }
+    else {
+      const file = path.join(dir, 'pre-commit');
+      const existing = readText(file);
+      if (existing && !existing.includes('lockin')) {
+        io.err(`git: ${file} exists and is not lockin's; add this line to it yourself:\n  node factory/lockin.mjs check || exit 1`);
+        code = 1;
+      } else {
+        writeText(file, PRE_COMMIT);
+        fs.chmodSync(file, 0o755);
+        io.out(`git: pre-commit installed (${path.relative(root, file).replace(/\\/g, '/')})`);
+      }
+    }
+  }
+  if (flags.claude || both) {
+    const file = path.join(root, '.claude', 'settings.json');
+    const settings = readJson(file) || {};
+    settings.hooks = settings.hooks || {};
+    const ensure = (event, entry) => {
+      settings.hooks[event] = settings.hooks[event] || [];
+      if (!hasHookCommand(settings, event, entry.hooks[0].command)) settings.hooks[event].push(entry);
+    };
+    ensure('PreToolUse', { matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: GUARD_CMD }] });
+    ensure('SessionStart', { hooks: [{ type: 'command', command: BRIEF_CMD }] });
+    writeJson(file, settings);
+    io.out('claude: guard (PreToolUse) and run brief (SessionStart) hooks merged into .claude/settings.json');
+  }
+  return code;
+}
+
+// ---------- guard (Claude Code PreToolUse hook) ----------
+
+const BASH_RULES = [
+  [/--no-verify\b/, 'never bypass git hooks (--no-verify); fix what the hook reports'],
+  [/lockin(\.mjs)?["']?\s+approve\b/, 'approval belongs to a human in their own terminal, not an agent'],
+  [/LOCKIN_APPROVE_NONINTERACTIVE/, 'agents may not use the non-interactive approval escape'],
+  [/\bgit\s+push\b[^\n;&|]*\s(--force(?!-with-lease)|-f)(\s|$)/, 'no force pushes; use --force-with-lease on your own branch if you must'],
+  [/(>|\btee\b|\bsed\s+-i|\brm\b|\bmv\b|\bcp\b|\btruncate\b)[^\n]*(ledger\.ndjson|lessons\.ndjson|runs[\\/]CURRENT|run\.json)/, 'run ledgers are evidence; change them only through lockin commands'],
+  [/(>|\btee\b|\bsed\s+-i|\brm\b|\bmv\b|\bcp\b)[^\n]*factory[\\/](tool[\\/]|config\.json)/, 'factory/tool and factory/config.json are human-owned'],
+];
+
+const PATH_RULES = [
+  [/factory\/runs\/[^/]+\/(ledger\.ndjson|run\.json)$/, 'run ledgers are evidence; change them only through lockin commands'],
+  [/factory\/(runs\/CURRENT|lessons\.ndjson)$/, 'managed by lockin; use lockin new / --run / learn'],
+  [/factory\/tool\//, 'factory/tool is the enforcer; upgrade it with lockin init --upgrade'],
+  [/factory\/config\.json$/, 'factory/config.json (models, independence, budgets) is human-owned'],
+  [/\.claude\/settings(\.local)?\.json$/, 'agents may not edit their own hook settings'],
+  [/\.git\/hooks\//, 'agents may not edit git hooks'],
+];
+
+export function guardDecision(payload) {
+  const input = payload && payload.tool_input ? payload.tool_input : {};
+  if (payload && payload.tool_name === 'Bash' && typeof input.command === 'string') {
+    for (const [re, why] of BASH_RULES) if (re.test(input.command)) return { block: true, why };
+  }
+  const p = input.file_path || input.notebook_path || input.path;
+  if (typeof p === 'string') {
+    const norm = p.replace(/\\/g, '/');
+    for (const [re, why] of PATH_RULES) if (re.test(norm)) return { block: true, why };
+  }
+  return { block: false };
+}
+
+export async function guard({ io }) {
+  const raw = await io.readStdin();
+  let payload;
+  try {
+    payload = JSON.parse(raw || '{}');
+  } catch {
+    return 0; // not a hook payload; nothing to judge
+  }
+  const d = guardDecision(payload);
+  if (d.block) {
+    io.err(`lockin guard: blocked. ${d.why}.`);
+    return 2;
+  }
+  return 0;
+}
+
+export { readJson };

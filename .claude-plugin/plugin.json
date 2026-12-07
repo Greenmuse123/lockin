@@ -1,0 +1,10 @@
+{
+  "name": "lockin",
+  "version": "0.1.0",
+  "description": "A verifiable software factory: grill the plan, build in RED-to-GREEN slices, prove with an independent model, turn every correction into a check.",
+  "author": { "name": "OWNER" },
+  "homepage": "https://github.com/OWNER/lockin",
+  "repository": "https://github.com/OWNER/lockin",
+  "license": "MIT",
+  "keywords": ["verification", "tdd", "agents", "workflow", "skills"]
+}
