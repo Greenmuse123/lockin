@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { underlineLines } from '../src/lib/core.mjs';
 import { loadConfig, openRun } from '../src/lib/factory.mjs';
 import { validateStage } from '../src/lib/gates.mjs';
@@ -27,7 +28,7 @@ test('R102-2: the recorder derives the shown install command from the argv it ra
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-rec-')), 'T.md');
   const env = { ...process.env, LOCKIN_RECORD_OUT: out };
   delete env.NODE_TEST_CONTEXT;
-  const r = spawnSync(process.execPath, [new URL('../scripts/record-example.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], { env, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/record-example.mjs', import.meta.url))], { env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const fresh = fs.readFileSync(out, 'utf8');
   const committed = fs.readFileSync(new URL('../examples/hello-run/TRANSCRIPT.md', import.meta.url), 'utf8');

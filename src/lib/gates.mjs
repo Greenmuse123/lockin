@@ -591,7 +591,11 @@ const VALIDATORS = {
         fail(`correction "${item}" has a marker inside a link address; write "check: <id>" or "prose: <why>" outside the link`);
         continue;
       }
-      const check = item.match(/(?:^|[ \t])check:\s*([a-z0-9][a-z0-9-]*)\s*\.?\s*$/i);
+      // The suffix is trimmed once, then one optional period: two "\s*" around the period split a long
+      // blank run every way while a later "prose:" fails the end anchor (quadratic).
+      let tail = item.trimEnd();
+      if (tail.endsWith('.')) tail = tail.slice(0, -1).trimEnd();
+      const check = tail.match(/(?:^|[ \t])check:\s*([a-z0-9][a-z0-9-]*)$/i);
       const proseM = proseReason(item) !== null; // in the text a reader sees (never a link title), already visible: not parsed again
       if (check) {
         const c = known.get(check[1]);
