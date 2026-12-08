@@ -64,6 +64,7 @@ test('R48-2: another name for the same link, in the same folder, is not the skip
 test('R48-3: hooks install refuses a pre-commit link whose target is missing', async (t) => {
   const dir = await repo();
   const target = path.join(dir, 'shared-hooks', 'pre-commit');
+  fs.mkdirSync(path.dirname(target)); // the target's folder exists, so only the refusal keeps it absent
   try {
     fs.symlinkSync(target, hookFile(dir));
   } catch (e) {

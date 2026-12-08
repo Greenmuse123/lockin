@@ -305,7 +305,7 @@ function walkInput(root, given) {
   const marks = (x) => x !== DIR && x !== DOT;
   const split = (p) => {
     const parts = String(p).split(sep).filter((s) => s && s !== '.');
-    const dotDir = win ? /(^|[\\/])\.$/ : /(^|\/)\.$/; // a POSIX name may end in `\.`
+    const dotDir = win ? /(^|[\\/])\.$/ : /(^|\/)\.\/*$/; // a POSIX name may end in `\.`; `./` is still `.`
     if (dotDir.test(String(p))) return [...parts, win ? DIR : DOT];
     return sep.test(String(p).slice(-1)) ? [...parts, DIR] : parts;
   };
@@ -337,7 +337,7 @@ function walkInput(root, given) {
     try { st = fs.lstatSync(next); } catch (e) {
       if (e.code !== 'ENOENT') throw new LockinError(`input ${given} cannot be looked up: ${e.code || e.message} at ${path.relative(root, next) || next}`, 'E_PATH');
     }
-    if (!st) return { crossed, end: pending.includes('..') ? null : path.join(next, ...pending.filter(marks)) };
+    if (!st) return { crossed, missing: true, end: pending.includes('..') ? null : path.join(next, ...pending.filter(marks)) };
     if (st.isSymbolicLink()) {
       if (++links > 40) return { crossed, end: null };
       crossed.push(next);
@@ -363,6 +363,9 @@ function walkInput(root, given) {
  */
 function skippedInput(dirs, walk) {
   if (walk.end === null) return false; // a failed lookup is reported, whatever it crossed on the way
+  // A missing name is skipped only when it is in a skipped stage (an absent stage folder in a fresh clone);
+  // a dangling name reached through a stage link is reported like any other missing input.
+  if (walk.missing) return dirs.some((dir) => underSkipped(dir, walk.end));
   return dirs.some((dir) => underSkipped(dir, walk.end) || walk.crossed.some((entry) => linkSitsIn(dir, entry)));
 }
 
@@ -378,6 +381,7 @@ function linkSitsIn(dir, entry) {
   // a hard link to the same link inode elsewhere is a different entry.
   if (own === null || fileId(parent) === null || fileId(parent) !== fileId(path.dirname(dir)) || entryId(entry) !== own) return false;
   // Two names in one folder can be hard links to one link inode: compare the names the folder holds.
+  if (path.basename(entry) === path.basename(dir)) return true;
   const a = listedName(entry);
   return a !== null && a === listedName(dir);
 }
@@ -388,7 +392,9 @@ function linkSitsIn(dir, entry) {
  */
 function listedName(p) {
   let names;
-  try { names = fs.readdirSync(path.dirname(p)); } catch { return null; }
+  try { names = fs.readdirSync(path.dirname(p)); } catch (e) {
+    throw new LockinError(`cannot list ${path.dirname(p)} to tell its entries apart (${e.code || e.message})`, 'E_PATH');
+  }
   const base = path.basename(p);
   if (names.includes(base)) return base;
   const ci = names.filter((n) => n.toLowerCase() === base.toLowerCase());
@@ -971,6 +977,9 @@ export async function hooks({ args, flags, io }) {
         code = 1;
       } else if (!ours && existing.includes('\r')) {
         io.err(`git: ${file} exists and is not lockin's, and has carriage returns (CRLF line endings), which the shell passes on as part of each line, so it is unverified; left as is. Convert it to LF line endings, make sure it has this unconditional top-level line, and run hooks install again:\n  node factory/lockin.mjs check --staged || exit 1`);
+        code = 1;
+      } else if (!ours && /[^\S \t\n]/.test(existing)) {
+        io.err(`git: ${file} exists and is not lockin's, and holds whitespace other than space and tab (a nonbreaking space, say), which the shell reads as part of a word, so it is unverified; left as is. Replace it with an ASCII space or tab, make sure it has this unconditional top-level line, and run hooks install again:\n  node factory/lockin.mjs check --staged || exit 1`);
         code = 1;
       } else if (!ours && runsLockinCheck(existing)) {
         // The owner's own hook already runs the check: never overwrite it.

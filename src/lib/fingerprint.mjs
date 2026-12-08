@@ -256,6 +256,10 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
         const e = { path: rel, repo, kind: 'file', exec: false };
         files.set(e, abs);
         out.push(e);
+      } else {
+        // A FIFO, socket or device has no content the proof can hash, and a commit cannot hold it: refused,
+        // never silently left out.
+        throw new LockinError(`${rel} is not a file, folder or link (a FIFO, socket or device), so the proof cannot cover it`, 'E_FINGERPRINT', 'remove it, or add it to fingerprintExclude in factory/config.json');
       }
     }
   };
