@@ -78,6 +78,7 @@ test('R103-3: the recorder test itself (R102-2) passes from a checkout path with
   const tmp = scratch(t, 'lockin-nested-tmp-');
   const env = { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp };
   delete env.NODE_TEST_CONTEXT;
+  delete env.NODE_OPTIONS; // an inherited --test-reporter would clash with the explicit one
   const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=R102-2:', path.join('test', 'review-r102.test.mjs')], { cwd: pkg, env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^# pass 1$/m);

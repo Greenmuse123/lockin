@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pkg = path.resolve(here, '..');
-// Every temporary folder is removed however the process exits, a failed setup included: the exit
+// Every temporary folder is removed when the recorder finishes or stops on an error, a failed setup
+// included (a killed process, such as SIGKILL, cannot clean up): the exit
 // handler is registered before the first folder exists, and each folder is tracked once it does.
 const temps = [];
 process.on('exit', () => { for (const d of temps) fs.rmSync(d, { recursive: true, force: true }); });
@@ -28,6 +29,7 @@ fs.writeFileSync(emptyFile, '');
 for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
 env.GIT_CONFIG_GLOBAL = emptyFile;
 env.GIT_CONFIG_NOSYSTEM = '1';
+env.GIT_ATTR_NOSYSTEM = '1'; // system attributes apply even with system config off
 env.HOME = isolation;
 env.XDG_CONFIG_HOME = path.join(isolation, 'xdg'); // modern git still reads XDG attributes
 
