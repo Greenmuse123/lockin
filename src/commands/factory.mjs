@@ -475,8 +475,11 @@ export function runsLockinCheck(text) {
     // block the commit too.
     const exits = [...t.matchAll(/(?:^|[\s;&|(])(exit|return)(?=\s|;|\)|$)\s*([^\s;)&|]*)/g)];
     // `exec`, `eval`, `source` or `.` anywhere in a command list hands control to something else, which may
-    // exit successfully without coming back (`[ -x ./shared ] && exec ./shared`).
-    if (exits.some((x) => x[1] === 'return' || !/^[1-9]\d*$/.test(x[2])) || /(?:^|[;&|(]\s*)(exec|eval|source|\.)(?=\s|$)/.test(t)) return false;
+    // exit successfully without coming back (`[ -x ./shared ] && exec ./shared`), also behind variable
+    // assignments or a command prefix (`STAGE=x exec ./shared`, `command exec ./shared`).
+    const prefixes = `(?:(?:[A-Za-z_]\\w*=(?:"[^"]*"|'[^']*'|\\S)*|command|builtin|time|!)\\s+)*`;
+    const handsOff = new RegExp(`(?:^|[;&|(]\\s*)${prefixes}(exec|eval|source|\\.)(?=\\s|$)`);
+    if (exits.some((x) => x[1] === 'return' || !/^[1-9]\d*$/.test(x[2])) || handsOff.test(t)) return false;
     // A line ending in `&&`, `||` or `|` (a comment may follow) continues on the next line, which then runs
     // only on a condition: unverified, like a backslash continuation.
     if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*(#.*)?$/.test(t)) return false;
@@ -602,9 +605,12 @@ export function guardDecision(payload, { hooksDir = null, holdout = null } = {})
   const shell = payload && /^(Bash|PowerShell)$/.test(payload.tool_name);
   if (shell && reach.some((x) => x.includes('lockin_holdout'))) return { block: true, why: 'hidden scenarios (LOCKIN_HOLDOUT) are not for agents' };
   // `holdout`: the folder's spellings (as configured, canonical); a tool call naming any of them is refused.
+  // Matched at a path-component boundary: the folder itself or something inside it, never a sibling that
+  // shares its prefix (`vault` does not match `vault-docs`).
   for (const one of [].concat(holdout || [])) {
     const h = one.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-    if (h && reach.some((x) => x.includes(h))) return { block: true, why: 'hidden scenarios are not for agents' };
+    const re = h && new RegExp(`${escapeRe(h)}(?=$|[/\\s"'\`;|&()<>*?,])`);
+    if (re && reach.some((x) => re.test(x))) return { block: true, why: 'hidden scenarios are not for agents' };
   }
   let pathRules = PATH_RULES;
   let writeRules = SHELL_WRITE_RULES;

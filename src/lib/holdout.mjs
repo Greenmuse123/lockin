@@ -27,13 +27,18 @@ export function withoutLockinVars(env) {
   return out;
 }
 
-/** The holdout folder from the environment, or null. `~` is the home folder. */
-export function holdoutDir(env) {
+/** The variable's value as set (trimmed), or null. */
+function holdoutSetting(env) {
   if (!env) return null;
   const key = Object.keys(env).find((k) => k.toUpperCase() === HOLDOUT_ENV);
   const raw = key ? env[key] : null;
-  if (!raw || !raw.trim()) return null;
-  const v = raw.trim();
+  return raw && raw.trim() ? raw.trim() : null;
+}
+
+/** The holdout folder from the environment, or null. `~` is the home folder. */
+export function holdoutDir(env) {
+  const v = holdoutSetting(env);
+  if (!v) return null;
   const p = v === '~' || v.startsWith('~/') || v.startsWith('~\\') ? `${os.homedir()}${v.slice(1)}` : v;
   // Windows applies `..` to the text before it opens anything, and a drive-relative path (C:qa) uses that
   // drive's current folder: path.resolve does both. POSIX applies `..` after the links before it are
@@ -49,7 +54,10 @@ export function holdoutDir(env) {
 export function holdoutSpellings(env) {
   const dir = holdoutDir(env);
   if (!dir) return [];
-  const out = new Set([dir]);
+  // As written in the variable too (Windows normalizes `dir`, which would lose `C:\qa\x\..\hidden`).
+  // Only an absolute setting: a bare name like `hidden` would match any folder of that name.
+  const set = holdoutSetting(env);
+  const out = new Set(path.isAbsolute(set) ? [set, dir] : [dir]);
   try { out.add(fs.realpathSync.native(dir)); } catch { /* not there (yet): the configured spelling still counts */ }
   return [...out];
 }
@@ -82,7 +90,7 @@ const real = (p) => {
  * hidden -> /vault visits /s, /s/qa, /repo, /repo/hidden, /vault, /vault/suite.
  */
 export function spellings(start) {
-  const out = [start];
+  const out = []; // only folders visited: the raw string would be normalized lexically by path.relative
   out.complete = false; // true only when the walk reached the end of the path
   const sepRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
   const split = (p) => {
