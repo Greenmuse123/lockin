@@ -15,11 +15,18 @@ const env = { ...process.env };
 delete env.NODE_TEST_CONTEXT;
 // The demo repo never reads the contributor's git setup: no global or system config (a shared
 // core.hooksPath would receive lockin's hook; a global ignore could drop a demo file from the commit).
+// Every inherited GIT_* variable goes (GIT_CONFIG_COUNT/KEY/VALUE outrank the repo's own config; GIT_DIR
+// and GIT_WORK_TREE pick another repo), and git gets an empty home, for git before 2.32 too.
 const isolation = fs.mkdtempSync(path.join(os.tmpdir(), 'hello-run-git-'));
 const emptyFile = path.join(isolation, 'empty');
 fs.writeFileSync(emptyFile, '');
+for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
 env.GIT_CONFIG_GLOBAL = emptyFile;
 env.GIT_CONFIG_NOSYSTEM = '1';
+env.HOME = isolation;
+env.XDG_CONFIG_HOME = path.join(isolation, 'xdg');
+// The demo repo and the isolation folder go however the recording ends (a stopped recording included).
+process.on('exit', () => { for (const d of [repo, isolation]) fs.rmSync(d, { recursive: true, force: true }); });
 
 const redact = (s) => s.split(repo).join('<repo>').split(repo.replace(/\\/g, '/')).join('<repo>').replace(/[0-9a-f]{64}/g, (h) => `${h.slice(0, 12)}…`);
 const note = (s) => md.push(`\n${s}\n`);
@@ -145,6 +152,4 @@ if (!/^\S+\s+done\s/m.test(final.out)) throw new Error(`recording stopped: the r
 const outFile = process.env.LOCKIN_RECORD_OUT ? path.resolve(process.env.LOCKIN_RECORD_OUT) : path.join(pkg, 'examples', 'hello-run', 'TRANSCRIPT.md');
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, md.join('').replace(/\r\n/g, '\n'));
-fs.rmSync(repo, { recursive: true, force: true });
-fs.rmSync(isolation, { recursive: true, force: true });
 console.log(`wrote ${path.relative(pkg, outFile)}`);

@@ -1,4 +1,5 @@
-// Regression tests for the one-hundred-third independent code review (one test per finding).
+// Regression tests for the one-hundred-third independent code review (one test per finding), as extended
+// by the one-hundred-fourth (command-scope git config, an isolated home, the spaced-checkout test, cleanup).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,32 +12,48 @@ import { validateStage } from '../src/lib/gates.mjs';
 import { advanceTo, repo, write } from './helpers.mjs';
 
 const PKG = fileURLToPath(new URL('..', import.meta.url));
-// A copy of the package in a folder whose name has a space, with only what the recorder needs.
-const copyPackage = () => {
-  const dest = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lockin rec ')), 'work projects', 'lockin');
-  for (const d of ['bin', 'src', 'template', 'scripts', 'hooks', 'skills', 'package.json']) fs.cpSync(path.join(PKG, d), path.join(dest, d), { recursive: true });
+// A temporary folder removed when the test ends, whatever the outcome.
+const scratch = (t, prefix) => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  return d;
+};
+// A copy of the package in a folder whose name has a space.
+const copyPackage = (t, parts = ['bin', 'src', 'template', 'scripts', 'hooks', 'skills', 'package.json']) => {
+  const dest = path.join(scratch(t, 'lockin rec '), 'work projects', 'lockin');
+  for (const d of parts) fs.cpSync(path.join(PKG, d), path.join(dest, d), { recursive: true });
   return dest;
 };
-const record = (pkg, extraEnv = {}) => {
-  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-rec-out-')), 'T.md');
-  const env = { ...process.env, LOCKIN_RECORD_OUT: out, ...extraEnv };
+// Runs the recorder with its own temp folder, so what it leaves behind can be counted.
+const record = (t, pkg, extraEnv = {}) => {
+  const out = path.join(scratch(t, 'lockin-rec-out-'), 'T.md');
+  const tmp = scratch(t, 'lockin-rec-tmp-');
+  const env = { ...process.env, LOCKIN_RECORD_OUT: out, TMPDIR: tmp, TEMP: tmp, TMP: tmp, ...extraEnv };
   delete env.NODE_TEST_CONTEXT;
   const r = spawnSync(process.execPath, [path.join(pkg, 'scripts', 'record-example.mjs')], { env, encoding: 'utf8' });
-  return { ...r, out, written: fs.existsSync(out) };
+  return { ...r, out, written: fs.existsSync(out), left: fs.readdirSync(tmp) };
 };
 
-test('R103-1: the recorder never reads a global git config, so a shared hooks folder stays empty', () => {
-  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-shared-hooks-'));
-  const cfg = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-gitcfg-')), 'config');
-  const ignore = path.join(path.dirname(cfg), 'ignore');
+test('R103-1: the recorder reads no git config from outside its demo repo, so a shared hooks folder stays empty', (t) => {
+  const shared = scratch(t, 'lockin-shared-hooks-');
+  const cfgDir = scratch(t, 'lockin-gitcfg-');
+  const ignore = path.join(cfgDir, 'ignore');
   fs.writeFileSync(ignore, 'greet-empty.test.mjs\n');
-  // A global config that would break the demo three ways, and the default per-user ignore file (read even
-  // without any config) dropping a demo test from the commit.
-  fs.writeFileSync(cfg, `[core]\n\thooksPath = ${shared.split(path.sep).join('/')}\n\texcludesFile = ${ignore.split(path.sep).join('/')}\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = lockin-no-such-gpg\n`);
-  const xdg = fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-xdg-'));
+  const slash = (p) => p.split(path.sep).join('/');
+  // A contributor's setup that would break the demo: a global config (hooks folder, ignore file, commit
+  // signing with no signer), the same config in their home (read by git before 2.32), the default per-user
+  // ignore file, and a command-scope hooks folder that outranks the repo's own config.
+  const config = `[core]\n\thooksPath = ${slash(shared)}\n\texcludesFile = ${slash(ignore)}\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = lockin-no-such-gpg\n`;
+  fs.writeFileSync(path.join(cfgDir, 'config'), config);
+  const home = scratch(t, 'lockin-home-');
+  fs.writeFileSync(path.join(home, '.gitconfig'), config);
+  const xdg = scratch(t, 'lockin-xdg-');
   fs.mkdirSync(path.join(xdg, 'git'));
   fs.writeFileSync(path.join(xdg, 'git', 'ignore'), 'greet-empty.test.mjs\n');
-  const r = record(PKG, { GIT_CONFIG_GLOBAL: cfg, XDG_CONFIG_HOME: xdg });
+  const r = record(t, PKG, {
+    GIT_CONFIG_GLOBAL: path.join(cfgDir, 'config'), HOME: home, XDG_CONFIG_HOME: xdg,
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: slash(shared),
+  });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(fs.readdirSync(shared), []);
   assert.match(fs.readFileSync(r.out, 'utf8'), /^\S+\s+done\s/m);
@@ -53,29 +70,31 @@ test('R103-2: a check-shaped prefix before a long blank run and a prose marker s
   assert.ok(ms < 2000, `took ${ms} ms`);
 });
 
-test('R103-3: the recorder and its test run from a checkout path with spaces', () => {
-  const pkg = copyPackage();
+test('R103-3: the recorder test itself (R102-2) passes from a checkout path with spaces', (t) => {
+  const pkg = copyPackage(t, ['bin', 'src', 'template', 'scripts', 'hooks', 'skills', 'test', 'examples', 'package.json']);
   assert.match(pkg, / /);
-  const r = record(pkg);
-  assert.equal(r.status, 0, r.stderr);
-  const t = fs.readFileSync(r.out, 'utf8');
-  assert.equal(t.split('\n').find((l) => l.startsWith('$ ')), '$ node <lockin-checkout>/bin/lockin.mjs init');
-  assert.ok(!t.includes(pkg), 'the checkout path is never printed');
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const r = spawnSync(process.execPath, ['--test', '--test-name-pattern=R102-2:', path.join('test', 'review-r102.test.mjs')], { cwd: pkg, env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^# pass 1$/m);
 });
 
-test('R103-4: a step with an unexpected exit status, or a run that does not finish, stops the recording', () => {
-  const pkg = copyPackage();
+test('R103-4: a step with an unexpected exit status, or a run that does not finish, stops the recording and leaves nothing behind', (t) => {
+  const pkg = copyPackage(t);
   const script = path.join(pkg, 'scripts', 'record-example.mjs');
   const orig = fs.readFileSync(script, 'utf8');
   fs.writeFileSync(script, orig.replace("sh(L('gate'), {}, '', 1);", "sh(L('gate'));"));
-  let r = record(pkg);
+  let r = record(t, pkg);
   assert.notEqual(r.status, 0);
   assert.equal(r.written, false);
   assert.match(r.stderr, /recording stopped: "node factory\/lockin\.mjs gate" exited 1, expected 0/);
+  assert.deepEqual(r.left, [], 'the demo repo and the git isolation folder are removed');
   const lastGate = orig.lastIndexOf("sh(L('gate'));");
   fs.writeFileSync(script, orig.slice(0, lastGate) + orig.slice(lastGate + "sh(L('gate'));".length));
-  r = record(pkg);
+  r = record(t, pkg);
   assert.notEqual(r.status, 0);
   assert.equal(r.written, false);
   assert.match(r.stderr, /recording stopped: the run did not finish/);
+  assert.deepEqual(r.left, []);
 });
