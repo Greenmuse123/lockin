@@ -428,7 +428,9 @@ export function runsLockinCheck(text) {
 const CONTROL = new Set(['if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'while', 'until', 'for', 'select', 'do', 'done',
   'function', '{', '}', '[[', ']]', '!', 'time', 'coproc', 'return', 'trap', 'exec', 'eval', 'source', '.', 'command', 'builtin',
   // An alias (or shell option that enables one) can make any later word mean `exit 0`.
-  'alias', 'unalias', 'shopt', 'enable']);
+  'alias', 'unalias', 'shopt', 'enable',
+  // zsh changes options (errexit included) with its own builtins, which are not followed here.
+  'setopt', 'unsetopt', 'emulate']);
 // An exit status the shell reports as a failure: 1 to 255 (`exit 256` is 0).
 const FAILURE = /^([1-9]|[1-9]\d|1\d\d|2[0-4]\d|25[0-5])$/;
 // `set -o` names whose effect on running the hook is known; `+o` may also switch noexec off.
@@ -446,6 +448,7 @@ const SET_O_OFF = /^(errexit|nounset|xtrace|verbose|noglob|allexport|noclobber|p
 function plainCommands(line) {
   const out = [[]];
   const ops = [];
+  const redirected = new Set(); // indexes of commands that carry a redirection
   let i = 0;
   let pendingOp = false;
   const name = /^\$(\{[A-Za-z_]\w*\}|[A-Za-z_]\w*|[0-9?#@*])/;
@@ -464,6 +467,8 @@ function plainCommands(line) {
     }
     const redir = line.slice(i).match(/^[0-9]?(>>|>&[0-9]|>|<(?![<&(]))/);
     if (redir) {
+      // A redirection that fails to open skips its command, so the command it belongs to is recorded.
+      redirected.add(out.length - 1);
       i += redir[0].length;
       if (/&[0-9]$/.test(redir[0])) continue; // 2>&1 needs no target
       while (/\s/.test(line[i] || '')) i++;
@@ -508,6 +513,7 @@ function plainCommands(line) {
   // A command of redirections only (`|| >.check-failed`) still runs and succeeds: unverified, never dropped.
   if (out.some((cmd) => !cmd.length)) return null;
   out.ops = ops;
+  out.redirected = redirected;
   return out;
 }
 
@@ -551,6 +557,9 @@ export function lockinCheckLine(text) {
       const cmd = cmds[0];
       const args = cmd.slice(cmd[0] === 'exec' ? 4 : 3);
       if (at !== 0 || args.some((a) => a !== '--staged')) return null;
+      // A redirection anywhere on the check line may fail to open and skip the command it belongs to
+      // (`exec ... check <missing.log`), so the hook carries on: unverified.
+      if (cmds.redirected.size) return null;
       const staged = args.includes('--staged');
       if (cmd[0] === 'exec' && cmds.length === 1) return { staged };
       if (cmd[0] === 'exec') return null;
@@ -559,11 +568,13 @@ export function lockinCheckLine(text) {
       const rest = lines.slice(i + 1).every((x) => !x.trim() || x.trim().startsWith('#'));
       return setE || rest ? { staged } : null;
     }
-    for (const cmd of cmds) {
+    for (const [n, cmd] of cmds.entries()) {
       let k = 0;
       while (k < cmd.length && /^[A-Za-z_]\w*=/.test(cmd[k])) k++; // VAR=value prefixes
       const head = cmd[k];
       if (head === undefined) continue;
+      // `set` and `exit` count only if they take effect; a redirection that fails to open skips them.
+      if ((head === 'set' || head === 'exit') && cmds.redirected.has(n)) return null;
       // Any of these words anywhere on the line hands control elsewhere (`env X=1 exec ./shared`): fail closed.
       if (cmd.some((w) => w === 'exec' || w === 'eval' || w === 'source' || w === '.')) return null;
       if (CONTROL.has(head)) return null;
@@ -726,7 +737,13 @@ function shellWords(cmd, powershell = false, depth = 0) {
   // shell's script never takes the outer commands after it.
   const cmdOf = [];
   let cmdNo = 0;
-  const push = (x) => { words.push(x); cmdOf.push(cmdNo); };
+  const redirTargets = new Set(); // indexes of words that are a redirection's target
+  let redirNext = false;
+  const push = (x) => {
+    if (redirNext) { redirTargets.add(words.length); redirNext = false; }
+    words.push(x);
+    cmdOf.push(cmdNo);
+  };
   const end = (comma = false) => {
     if (comma) group = `${group ?? ''}${w},`;
     else if (group !== null) { push(group + w); group = null; }
@@ -755,10 +772,19 @@ function shellWords(cmd, powershell = false, depth = 0) {
       const close = cmd.indexOf('#>', i + 2);
       i = close === -1 ? cmd.length : close + 1;
     } else if (c === '#' && !has) {
+      // A comment runs to the end of the line; the newline itself still ends the command.
       const nl = cmd.indexOf('\n', i);
-      i = nl === -1 ? cmd.length : nl;
+      i = nl === -1 ? cmd.length : nl - 1;
     } else if (powershell && c === ',') end(true);
-    else if (/[\s;&|()<>]/.test(c) || (!powershell && c === '`')) {
+    else if (c === '>' || c === '<') {
+      // A redirection's target belongs to the command that redirects (`pwsh -Command x > out.txt`: the
+      // outer shell opens out.txt), so it is marked and never taken into a nested script. `>&1` is no
+      // command separator.
+      end();
+      if (cmd[i + 1] === '&') i++;
+      if (cmd[i + 1] === c) i++;
+      redirNext = true;
+    } else if (/[\s;&|()]/.test(c) || (!powershell && c === '`')) {
       end();
       if (/[;&|\n]/.test(c)) cmdNo++;
     } else { w += c; has = true; }
@@ -794,10 +820,21 @@ function shellWords(cmd, powershell = false, depth = 0) {
           if (/^-(c|command)$/i.test(words[j])) {
             // The rest of this command (not the outer commands after it) is the script.
             const rest = [];
-            for (let n = j + 1; n < words.length && cmdOf[n] === cmdOf[k]; n++) { rest.push(words[n]); scripts.add(n); }
-            // Its relative paths are relative to -WorkingDirectory, when one is given.
+            for (let n = j + 1; n < words.length && cmdOf[n] === cmdOf[k]; n++) {
+              if (redirTargets.has(n)) continue; // the outer shell's redirection stays an outer word
+              rest.push(words[n]);
+              scripts.add(n);
+            }
+            // Its paths are read from -WorkingDirectory, when one is given: relative ones under it, and on
+            // Windows a path with a root but no drive (`\tests`) on that folder's drive.
             const inner = shellWords(rest.join(' '), true, depth + 1);
-            nested.push(...(wd === null ? inner : inner.map((x) => (path.isAbsolute(x) || /^~/.test(x) ? x : path.join(wd, x)))));
+            const win = process.platform === 'win32';
+            const rebase = (x) => {
+              if (remotePath(x) || /^~/.test(x)) return x;
+              if (win && path.isAbsolute(x) && !/^[a-z]:/i.test(plainSpelling(x))) return /^[a-z]:/i.test(wd) ? path.resolve(wd, x) : x;
+              return path.isAbsolute(x) ? x : path.join(wd, x);
+            };
+            nested.push(...(wd === null ? inner : inner.map(rebase)));
             break;
           }
           if (/^-(workingdirectory|wd)$/i.test(words[j])) wd = words[j + 1] ?? null;

@@ -24,7 +24,8 @@ test('R24-1: a redirection-only command after || is not dropped', async () => {
 });
 
 test('R24-2: aliases and command names from variables are unverified', () => {
-  assert.equal(runsLockinCheck(`#!/bin/sh\nalias skip='exit 0'\n[ -n "$CI" ] || skip\n${check}\n`), false);
+  assert.equal(runsLockinCheck(`#!/bin/sh\nalias skip='exit 0'\ntest -n "$CI" || skip\n${check}\n`), false);
+  assert.equal(runsLockinCheck(`#!/bin/sh\ntest -n "$CI" || skip\n${check}\n`), true, 'the same hook without the alias');
   assert.equal(runsLockinCheck(`#!/bin/sh\nshopt -s expand_aliases\n${check}\n`), false);
   assert.equal(runsLockinCheck(`#!/bin/sh\nstop=exit\n$stop 0\n${check}\n`), false, 'a command name from a variable');
   assert.equal(runsLockinCheck(`#!/bin/sh\nX=$HOME npm test\n${check}\n`), true, 'a variable in an assignment is fine');
