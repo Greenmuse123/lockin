@@ -305,9 +305,9 @@ export async function runAllChecks(root, cfg, { withSelfTest = false, staged = f
     if (withSelfTest) r.selfTest = await selfTest(check);
     results.push(r);
   }
-  // Learned checks run on the live checkout: run evidence (and, for a commit, the index) is checked again
-  // after them, so a check that rewrites a sealed file can't leave a passing result behind.
-  const again = [...builtinChecks(cfg).filter((c) => c.id === 'ledgers-intact' || c.id === 'artifacts-intact'), ...(staged ? [stagedCheck()] : [])];
+  // Learned checks run on the live checkout: every built-in check (and, for a commit, the index) runs again
+  // after them, so a check that rewrites a sealed file or grows AGENTS.md can't leave a passing result behind.
+  const again = [...builtinChecks(cfg), ...(staged ? [stagedCheck()] : [])];
   for (const c of again) {
     const r = normalizeResult(c.run(root));
     if (!r.ok) results.push({ id: `${c.id} (after learned checks)`, builtin: true, ok: false, message: r.message });

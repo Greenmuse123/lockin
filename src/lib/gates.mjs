@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { headings, insideRoot, listItems, listLines, nameLines, placeholders, readJson, readText, section, sha256, underlineLines } from './core.mjs';
+import { headings, insideRoot, listItems, listLines, nameLines, placeholders, plainName, readJson, readText, section, sha256, underlineLines } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -182,7 +182,7 @@ function onlyOnce(md, file, names, fail) {
   for (const n of names) {
     // Every place a person could read as this section: parsed headings, and (parser-free) every line whose
     // only words are the name. Their union is counted, one heading counting once.
-    const parsed = headings(md).list.filter((h) => h.level === 2 && h.name.toLowerCase() === n.toLowerCase());
+    const parsed = headings(md).list.filter((h) => h.level === 2 && plainName(h.name) === plainName(n));
     const loose = nameLines(md, n).filter((i) => !parsed.some((h) => i >= h.line && i <= h.end));
     const c = parsed.length + loose.length;
     if (c > 1) fail(`${file} has ${c} "## ${n}" sections; keep one (the name may stand on a line of its own only once, code examples included)`);

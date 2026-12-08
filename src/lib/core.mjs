@@ -216,7 +216,7 @@ function scalar(v) {
  * line is the index of the heading's first line, end of its last (the underline of a Setext heading).
  */
 export function headings(markdown) {
-  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const lines = visibleText(markdown).split('\n');
   const out = [];
   // list: the content columns of the (nested) list items the scan is in, outermost first. A non-blank
   // line leaves only the items it is indented less than. A fence remembers the column it is contained at
@@ -283,6 +283,25 @@ export function headings(markdown) {
   return { lines, list: out };
 }
 
+/** Line endings normalized (CRLF and a bare CR are each one line break), the same for every reader. */
+export function splitLines(markdown) {
+  return String(markdown).replace(/\r\n?/g, '\n').split('\n');
+}
+
+/**
+ * The text a reader sees: HTML comments (an unclosed one runs to the end) are blanked, keeping their line
+ * breaks so line numbers still match the source. Required content must be visible; duplicate detection
+ * (nameLines, underlineLines) still reads the raw text.
+ */
+function visibleText(markdown) {
+  return splitLines(markdown).join('\n').replace(/<!--[\s\S]*?(?:-->|$)/g, (m) => m.replace(/[^\n]/g, ''));
+}
+
+/** A heading name compared as a reader sees it: emphasis and code marks dropped, spaces collapsed, case ignored. */
+export function plainName(name) {
+  return String(name).replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 /** A line with tabs expanded to 4-column stops (CommonMark reads structure that way). */
 function expandTabs(line) {
   if (!line.includes('\t')) return line;
@@ -293,8 +312,8 @@ function expandTabs(line) {
 
 /** How many "## name" sections a document has (case ignored). */
 export function sectionCount(markdown, name) {
-  const want = name.trim().toLowerCase();
-  return headings(markdown).list.filter((h) => h.level === 2 && h.name.toLowerCase() === want).length;
+  const want = plainName(name);
+  return headings(markdown).list.filter((h) => h.level === 2 && plainName(h.name) === want).length;
 }
 
 /**
@@ -306,19 +325,22 @@ export function nameLines(markdown, name) {
   const want = name.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ +/g, '\\s+');
   const re = new RegExp(`^[\\s>#*+_\\-=.)\\d]*${want}[\\s#:*_]*$`, 'i');
   const out = [];
-  markdown.replace(/\r\n?/g, '\n').split('\n').forEach((l, i) => { if (re.test(l)) out.push(i); });
+  splitLines(markdown).forEach((l, i) => { if (re.test(l.replace(/[*_`]/g, ''))) out.push(i); });
   return out;
 }
 
 /**
  * Lines that would make the text above them a Setext heading: only "=" or "-" (after any quote or list
  * marks) directly under a non-blank line. Governed documents use "## " headings; a "---" rule needs a
- * blank line above it. Front matter at the top of the file is left alone. Returns 0-based line indexes.
+ * blank line above it. A complete front-matter block at the top ("---", only "key: value" lines, "---") is
+ * left alone; a lone "---" at the top is not front matter. Returns 0-based line indexes.
  */
 export function underlineLines(markdown) {
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  const lines = splitLines(markdown);
   let i = 1;
-  if (lines[0] === '---') { while (i < lines.length && lines[i] !== '---') i++; i++; }
+  const close = lines.indexOf('---', 1);
+  const yaml = (l) => /^(?:[A-Za-z0-9_-]+:(?:[ \t].*)?|[ \t]+\S.*|)$/.test(l);
+  if (lines[0] === '---' && close > 0 && lines.slice(1, close).every(yaml)) i = close + 1;
   const out = [];
   for (; i < lines.length; i++) {
     if (lines[i - 1].trim() && /^[\s>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*[\s>]*(?:=+|-+)[ \t]*$/.test(lines[i])) out.push(i);
@@ -328,8 +350,8 @@ export function underlineLines(markdown) {
 
 export function section(markdown, name) {
   const { lines, list } = headings(markdown);
-  const want = name.trim().toLowerCase();
-  const k = list.findIndex((h) => h.level === 2 && h.name.toLowerCase() === want);
+  const want = plainName(name);
+  const k = list.findIndex((h) => h.level === 2 && plainName(h.name) === want);
   if (k < 0) return null;
   const end = k + 1 < list.length ? list[k + 1].line : lines.length;
   return lines.slice(list[k].end + 1, end).join('\n').trim();
