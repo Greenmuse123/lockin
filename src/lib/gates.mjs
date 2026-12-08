@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { insideRoot, listItems, listLines, placeholders, readJson, readText, section, sectionCount, sha256 } from './core.mjs';
-import { builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, readManifest, recordedHashMatches, verdictProof } from './factory.mjs';
+import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
 import { checkFiles, loadCheck, runAllChecks, selfTest } from './checks.mjs';
@@ -258,7 +258,7 @@ const VALIDATORS = {
     const locked = lockedSlices(run);
     if (locked.error) return fail(locked.error);
     for (const s of locked.slices) {
-      const ev = run.evidence('04-build').filter((e) => e.type === 'verify' && e.slice === s.id && e.slicesHash === locked.hash);
+      const ev = buildEvidence(run).filter((e) => e.type === 'verify' && e.slice === s.id && e.slicesHash === locked.hash);
       const firstRed = ev.findIndex(isRed);
       const firstGreen = ev.findIndex((e) => e.ok);
       if (firstGreen === -1) fail(`slice "${s.id}": no passing verify recorded (lockin verify --slice ${s.id})`);
@@ -330,7 +330,7 @@ const VALIDATORS = {
     const md = readText(artifactPath(run, '06-ship', 'ship.md'));
     if (md === null) return fail('06-ship/ship.md missing');
     noPlaceholders(md, 'ship.md', fail);
-    const passed = passedProof(run.evidence('05-prove'), () => verdictProof(run));
+    const passed = passedProof(run.evidence('05-prove'), proofReaders(run));
     if (passed.unknown) return fail('the proof 05-prove approved is not in the ledger; lockin rewind 05-prove, then prove and approve again');
     if (passed.superseded) return fail('a prove ran after 05-prove passed; ship only what was approved (lockin rewind 05-prove to approve the newer proof)');
     const proof = passed.proof;

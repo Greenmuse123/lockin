@@ -387,6 +387,12 @@ export function latestProof(evidence) {
   return last.type === 'proof' ? { proof: last, incomplete: false } : { proof: null, incomplete: true };
 }
 
+/** Verify records that count for 04-build: after the latest rewind that reopened 04 and after the 03 pass in effect. */
+export function buildEvidence(run) {
+  const ev = run.evidence('04-build');
+  return ev.slice(ev.findLastIndex((e) => e.type === 'gate_pass' && e.stage === '03-slice') + 1);
+}
+
 /** Events that still count as evidence for a stage: those after the latest rewind that reopened it. */
 export function evidenceOf(events, stageId) {
   let from = 0;
@@ -398,23 +404,31 @@ export function evidenceOf(events, stageId) {
  * The proof a 05-prove pass approved: the one its pass names, or (passes from before they named it) the
  * latest proof before the pass. superseded: a prove started after that proof (its result may be pending).
  */
-export function passedProof(evidence, readVerdict = () => null) {
+export function passedProof(evidence, { readVerdict = () => null, sameFiles = (a, b) => !!a.artifactHash && a.artifactHash === b.artifactHash } = {}) {
   const at = evidence.findLastIndex((e) => e.type === 'gate_pass' && e.stage === '05-prove');
   if (at < 0) return { pass: null, proof: null, superseded: false, unknown: false };
   const pass = evidence[at];
   const latest = latestProof(evidence);
-  // A pass from before passes named their proof approved the proof its verdict.json names, if a human
-  // approved those same files before it (an approval in the same interval with the pass's artifact hash).
-  // Otherwise what was approved is not known. The verdict is read only then.
-  let named = pass.proof || null;
-  if (!named) {
-    const approved = pass.artifactHash && evidence.slice(0, at).some((e) => e.type === 'approve' && e.stage === '05-prove' && e.artifactHash === pass.artifactHash);
-    const v = approved ? readVerdict() : null;
-    named = typeof v === 'string' ? v : null;
+  // A 05 pass counts only for files a human approved before it, in the same interval (sameFiles compares
+  // each record under its own hash format). The approved proof is the one the approval names, or (older
+  // approvals) the one the covered verdict.json names, read only then; a pass that names a different one,
+  // or none known, leaves what was approved unknown.
+  const approval = evidence.slice(0, at).filter((e) => e.type === 'approve' && e.stage === '05-prove' && sameFiles(e, pass)).pop();
+  let named = null;
+  if (approval) {
+    const v = approval.proof || readVerdict();
+    const approved = typeof v === 'string' ? v : null;
+    named = !pass.proof || pass.proof === approved ? approved : null;
   }
   const proof = named ? evidence.slice(0, at).find((e) => e.type === 'proof' && e.hash === named) || null : null;
   if (!proof) return { pass, proof: null, superseded: false, unknown: true };
   return { pass, proof, superseded: latest.incomplete || !latest.proof || latest.proof.hash !== proof.hash, unknown: false };
+}
+
+/** passedProof's readers for a run: its verdict, and whether two records cover the files on disk now. */
+export function proofReaders(run) {
+  const stage = run.stages.find((s) => s.id === '05-prove') || STAGES.find((s) => s.id === '05-prove');
+  return { readVerdict: () => verdictProof(run), sameFiles: (a, b) => recordedHashMatches(run.dir, stage, a) && recordedHashMatches(run.dir, stage, b) };
 }
 
 /** The proof hash the run's 05-prove/verdict.json names, or null: a regular file in real run folders only. */

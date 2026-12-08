@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { FACTORY_DIR, insideRoot, parseFrontMatter, readText, sha256, writeText } from './core.mjs';
 import { readLedger, verifyChain } from './ledger.mjs';
-import { STAGES, factoryPath, ledgerStartProblem, passedProof, listRuns, openRun, readCurrent, readManifest, runsDir, verdictProof } from './factory.mjs';
+import { STAGES, factoryPath, ledgerStartProblem, passedProof, listRuns, openRun, proofReaders, readCurrent, readManifest, runsDir } from './factory.mjs';
 
 export const STUB_MARKER = 'LOCKIN_STUB';
 /**
@@ -107,7 +107,7 @@ export function builtinChecks(cfg) {
             // Only the 05 pass still in effect (after the latest rewind that reopened 05) counts, with
             // the proof it passed on.
             const ev = run.evidence('05-prove');
-            const passed = passedProof(ev, () => verdictProof(run));
+            const passed = passedProof(ev, proofReaders(run));
             const proof = passed.proof;
             if (passed.unknown) drifted.push(`${id}: the proof 05-prove approved is not in the ledger (lockin rewind 05-prove)`);
             if (passed.superseded) drifted.push(`${id}: a prove ran after 05-prove passed (lockin rewind 05-prove)`);

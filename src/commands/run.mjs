@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { LockinError, findRoot, requireRoot, sha256, writeText } from '../lib/core.mjs';
-import { HASH_FORMAT, STAGES, assertNoDrift, createRun, evidenceOf, latestProof, listRuns, loadConfig, manifestFile, openRun, stageById, stagesFor } from '../lib/factory.mjs';
+import { HASH_FORMAT, STAGES, assertNoDrift, buildEvidence, createRun, evidenceOf, latestProof, listRuns, loadConfig, manifestFile, openRun, stageById, stagesFor } from '../lib/factory.mjs';
 import { readLedger } from '../lib/ledger.mjs';
 import {
   approvalFor, artifactHash, isRed, lockedSlices, orderSlices, runSliceVerify, validateStage,
@@ -129,7 +129,7 @@ export async function status({ flags, io }) {
     const locked = lockedSlices(run);
     if (!locked.error) {
       for (const s of orderSlices(locked.slices)) {
-        const ev = run.evidence('04-build').filter((e) => e.type === 'verify' && e.slice === s.id && e.slicesHash === locked.hash);
+        const ev = buildEvidence(run).filter((e) => e.type === 'verify' && e.slice === s.id && e.slicesHash === locked.hash);
         const mark = ev.some((e) => e.ok) ? (ev.findIndex(isRed) > -1 && ev.findIndex(isRed) < ev.findIndex((e) => e.ok) ? 'RED->GREEN' : 'GREEN (no RED first)') : ev.some(isRed) ? 'RED' : ev.length ? 'failed, not RED (an exit 127 from an older lockin may be a command that never started: verify it RED again)' : 'todo';
         io.out(`  slice ${s.id.padEnd(28)} ${mark}`);
       }
@@ -180,6 +180,10 @@ export async function gate({ flags, io }) {
     }
     fresh(events); // a rewind (or any other write) since this gate read the ledger voids what it validated
     if (artifactHash(run, stage) !== validated) throw new LockinError(`the ${stage.id} artifacts changed while the gate checked them; nothing was recorded`, 'E_STAGE', `${CLI} gate again`);
+    // Checks run while the gate validates (06 runs learned checks on the live checkout): earlier stages'
+    // approved files must still be what their gates passed.
+    const again = openRun(root, run.id).drift;
+    if (again.length) throw new LockinError(`artifacts changed after their gate passed while this gate ran: ${again.join(', ')}; nothing was recorded`, 'E_DRIFT', `restore them, then ${CLI} gate again`);
   };
   run.log({ type: 'gate_pass', stage: stage.id, artifactHash: validated, hashFormat: HASH_FORMAT, ...extra }, guard);
   if (result.info.shipped) io.out(`shipped: ${result.info.shipped} (${result.info.shipVerified ? 'commit verified against the proof' : 'pull request URL, NOT verified offline'})`);

@@ -240,10 +240,13 @@ export function headings(markdown) {
     let base = blank || !list.length ? 0 : list[list.length - 1];
     let rest = line.slice(base);
     // List markers open (nested) items: "- ```sh" opens a fence inside one.
-    for (let m; (m = rest.match(/^( {0,3})([-*+]|\d{1,9}[.)])( {1,4}|$)/)); ) {
-      base += m[0].length;
-      rest = rest.slice(m[0].length);
+    for (let m; (m = rest.match(/^( {0,3})([-*+]|\d{1,9}[.)])( +|$)/)); ) {
+      // Content starts after 1-4 spaces of padding; with none, or five or more (indented code), after one.
+      const w = m[1].length + m[2].length + (m[3].length >= 1 && m[3].length <= 4 ? m[3].length : 1);
+      base += w;
+      rest = rest.slice(w);
       list.push(base);
+      if (m[3].length >= 5 || !m[3].length) break;
     }
     // A backtick opener has no backtick after it anywhere on the physical line (that is inline code).
     const open = rest.match(/^ {0,3}(`{3,}|~{3,})([\s\S]*)$/);

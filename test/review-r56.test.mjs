@@ -47,7 +47,7 @@ test('R56-2: an unnamed 05 pass counts only for files a human approved before it
   const B = { type: 'proof', hash: 'b', ok: true };
   const stale = { type: 'approve', stage: '05-prove', artifactHash: 'hA' };
   const passB = { type: 'gate_pass', stage: '05-prove', artifactHash: 'hB' };
-  const r = passedProof([A, stale, B, passB], () => 'b');
+  const r = passedProof([A, stale, B, passB], { readVerdict: () => 'b' });
   assert.equal(r.unknown, true);
   assert.equal(r.proof, null);
   // Through gate 06 and artifacts-intact.
