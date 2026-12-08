@@ -66,7 +66,8 @@ function withLock(file, fn) {
       fs.closeSync(fs.openSync(lock, 'wx'));
       break;
     } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
+      // On Windows a lock its owner is deleting cannot be opened yet (EPERM/EACCES): that is contention too.
+      if (e.code !== 'EEXIST' && !(process.platform === 'win32' && (e.code === 'EPERM' || e.code === 'EACCES'))) throw e;
       // Never break a lock automatically: its owner may only be suspended or slow, and two writers
       // would then chain onto the same predecessor. A lock left by a crash is removed by a person.
       if (Date.now() > deadline) throw new LockinError(`ledger is locked by another lockin process: ${lock}`, 'E_LEDGER_LOCKED', `wait for it; if no lockin process is running (a crash left it), delete ${lock}`);

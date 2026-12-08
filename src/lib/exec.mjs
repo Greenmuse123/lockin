@@ -179,16 +179,25 @@ export function runArgv(argv, { cwd = process.cwd(), input = null, timeoutSec = 
   if (stopping) return new Promise(() => {});
   return new Promise((resolve0) => {
     const posix = process.platform !== 'win32';
-    const child = spawn(plan.file, plan.args, {
-      cwd,
-      env,
-      shell: false,
-      windowsVerbatimArguments: plan.verbatim,
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      // On POSIX the child leads its own process group, so the timeout reaches the workers it starts.
-      detached: posix,
-    });
+    // `spawnFailed` marks a command the OS never started (not executable, wrong file type): it ran nothing,
+    // so callers must not treat it as a run that failed.
+    const neverStarted = (e) => resolve0({ code: 127, stdout: '', stderr: String(e.message), timedOut: false, spawnFailed: true, display: plan.display, fullStdout: '' });
+    let child;
+    try {
+      child = spawn(plan.file, plan.args, {
+        cwd,
+        env,
+        shell: false,
+        windowsVerbatimArguments: plan.verbatim,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        // On POSIX the child leads its own process group, so the timeout reaches the workers it starts.
+        detached: posix,
+      });
+    } catch (e) {
+      neverStarted(e);
+      return;
+    }
     let settled = false;
     if (posix && child.pid) track(child.pid);
     const resolve = (v) => {
@@ -224,7 +233,7 @@ export function runArgv(argv, { cwd = process.cwd(), input = null, timeoutSec = 
     child.stderr.on('data', (d) => { err.push(d); if (tee) tee.stderr.write(d); });
     child.on('error', (e) => {
       clearTimeout(timer);
-      resolve({ code: 127, stdout: '', stderr: String(e.message), timedOut, display: plan.display, fullStdout: '' });
+      resolve({ code: 127, stdout: '', stderr: String(e.message), timedOut, spawnFailed: !child.pid, display: plan.display, fullStdout: '' });
     });
     child.on('close', (code, signal) => {
       clearTimeout(timer);

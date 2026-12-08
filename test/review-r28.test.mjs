@@ -9,7 +9,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { guardDecision } from '../src/commands/factory.mjs';
 import { runArgv } from '../src/lib/exec.mjs';
-import { cli, killWorker, repo, sleep, tmpDir, workerPid, workerRunner, workerStopped, write } from './helpers.mjs';
+import { cli, cleanupRunner, gone, killWorker, repo, sleep, tmpDir, workerPid, workerRunner, workerStopped, write } from './helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const POSIX_ONLY = process.platform === 'win32' && 'POSIX process groups';
@@ -29,7 +29,7 @@ await runArgv(['node', 'runner.mjs'], { cwd: process.cwd(), timeoutSec: 60 });`)
     assert.equal(await Promise.race([exited, deadline(10000)]), 130);
     assert.equal(await workerStopped(dir), true, 'the worker stopped');
   } finally {
-    if (worker) killWorker(worker);
+    cleanupRunner(dir);
     p.kill('SIGKILL');
   }
 });
@@ -70,7 +70,7 @@ test('R28-4a: a timeout stops a worker in the command group', { skip: POSIX_ONLY
     assert.equal(r.timedOut, true);
     assert.equal(await workerStopped(dir), true, 'the group signal reached the worker');
   } finally {
-    if (worker) killWorker(worker);
+    cleanupRunner(dir);
   }
 });
 
@@ -88,7 +88,7 @@ test('R28-4b: a timeout returns 124 while a worker outside the group holds the o
     assert.ok(Date.now() - t < 10000, `returned after ${Date.now() - t} ms`);
     assert.equal(await workerStopped(dir), false, 'the pipe really was held open by a live worker');
   } finally {
-    if (worker) killWorker(worker);
+    cleanupRunner(dir);
   }
 });
 

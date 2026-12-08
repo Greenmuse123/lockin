@@ -220,6 +220,13 @@ export async function verify({ flags, io }) {
   let allOk = true;
   for (const s of targets) {
     const r = await runSliceVerify(root, cfg, s);
+    if (r.launchFailed) {
+      // Nothing ran, so this is neither RED nor GREEN evidence: no record.
+      const x = r.results.find((y) => y.spawnFailed);
+      io.err(`slice ${s.id}: could not start ${x.argv.join(' ')} (${x.stderr}); nothing recorded. Make it runnable and verify again.`);
+      allOk = false;
+      continue;
+    }
     run.log({ type: 'verify', slice: s.id, ok: r.ok, slicesHash: locked.hash, results: r.results.map((x) => ({ argv: x.argv, code: x.code })) });
     printResults(io, `slice ${s.id}`, r);
     allOk = allOk && r.ok;

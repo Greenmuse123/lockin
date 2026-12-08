@@ -6,7 +6,7 @@ description: Independently verify a build against the real artifact, write proof
 # lockin-prove: trust comes from evidence, and lessons become structure
 
 ## 05-prove (you are the verifier, not the builder)
-The orchestrator runs `node factory/lockin.mjs prove` (it re-runs every slice and fingerprints the tree), then `node factory/lockin.mjs dispatch verifier` on a different model from the builder.
+The orchestrator runs `node factory/lockin.mjs prove` (it re-runs every slice and fingerprints the tree), then `node factory/lockin.mjs dispatch verifier` on a different model from the builder (with `independence` off, a single adapter, it may be the same model: judge the work as a stranger's).
 1. As the verifier, use the proof hash in your prompt. Do **not** run `prove` yourself: a newer proof makes your verdict count for nothing.
 2. For every acceptance criterion, check the **real thing**: run the CLI, hit the endpoint, open the page, read the actual output. A passing test is necessary, not sufficient.
 3. Hunt for what nobody tested: error paths, empty and huge inputs, criteria with no slice.

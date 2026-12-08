@@ -135,10 +135,12 @@ export async function runSliceVerify(root, cfg, slice) {
   delete env.NODE_TEST_CONTEXT;
   for (const argv of slice.verify) {
     const r = await runArgv(argv, { cwd: root, timeoutSec: cfg.verifyTimeoutSec, env });
-    results.push({ argv, code: r.code, timedOut: r.timedOut, stdout: r.stdout, stderr: r.stderr });
+    results.push({ argv, code: r.code, timedOut: r.timedOut, spawnFailed: Boolean(r.spawnFailed), stdout: r.stdout, stderr: r.stderr });
     if (r.code !== 0) break;
   }
-  return { ok: results.every((r) => r.code === 0) && results.length === slice.verify.length, results };
+  // A command the OS never started tested nothing: the slice neither passed nor failed.
+  const launchFailed = results.some((r) => r.spawnFailed);
+  return { ok: !launchFailed && results.every((r) => r.code === 0) && results.length === slice.verify.length, launchFailed, results };
 }
 
 // ---------- ship evidence ----------

@@ -172,6 +172,12 @@ export async function advanceTo(dir, stageId) {
   return rd;
 }
 
+// The 05-prove contract's opening before R31 qualified it for single-adapter mode, to rebuild text lockin
+// shipped earlier from the current template.
+export const OLD_05_OPENING = '# 05-prove: an independent model proves it works\n\nYou are not the builder. Assume nothing the builder said is true.';
+export const NEW_05_OPENING = "# 05-prove: a verifier proves it works\n\nYou are not the builder: a different model, unless `independence` is off in `factory/config.json` (a single adapter), in which case judge the work as a stranger's. Assume nothing the builder said is true.";
+export const before31 = (contract) => contract.replace(NEW_05_OPENING, OLD_05_OPENING);
+
 // ---------- process-group fixtures (POSIX) ----------
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -181,9 +187,31 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * (worker.beat) every 100 ms; `stubborn` makes it ignore SIGINT and SIGTERM. `opts` is the worker's spawn
  * options, as source text.
  */
-export function workerRunner(dir, opts, { stubborn = false } = {}) {
-  const worker = `const fs=require('fs');${stubborn ? "process.on('SIGINT',()=>{});process.on('SIGTERM',()=>{});" : ''}fs.writeFileSync('worker.pid',String(process.pid));setInterval(()=>fs.writeFileSync('worker.beat',String(Date.now())),100);`;
-  write(dir, 'runner.mjs', `import { spawn } from 'node:child_process';\nspawn(process.execPath, ['-e', ${JSON.stringify(worker)}], ${opts});\nsetInterval(() => {}, 1000);\n`);
+export function workerRunner(dir, opts, { stubborn = false, broken = false } = {}) {
+  // A stubborn worker acknowledges each signal (worker.ack) and keeps going; a broken one never starts.
+  const ack = "fs.appendFileSync('worker.ack',String(Date.now())+'\\n')";
+  const worker = broken ? 'process.exit(3)' : `const fs=require('fs');${stubborn ? `process.on('SIGINT',()=>${ack});process.on('SIGTERM',()=>${ack});` : ''}fs.writeFileSync('worker.pid',String(process.pid));setInterval(()=>fs.writeFileSync('worker.beat',String(Date.now())),100);`;
+  write(dir, 'runner.mjs', `import { spawn } from 'node:child_process';\nimport fs from 'node:fs';\nfs.writeFileSync('runner.pid', String(process.pid));\nspawn(process.execPath, ['-e', ${JSON.stringify(worker)}], ${opts});\nsetInterval(() => {}, 1000);\n`);
+}
+
+/** Kill what a fixture left behind, whether or not its worker ever started: the runner's group, then the worker. */
+export function cleanupRunner(dir) {
+  const pid = (f) => { try { return Number(fs.readFileSync(path.join(dir, f), 'utf8')) || null; } catch { return null; } };
+  const runner = pid('runner.pid');
+  if (runner) {
+    try { process.kill(-runner, 'SIGKILL'); } catch { /* not a group leader, or gone */ }
+    try { process.kill(runner, 'SIGKILL'); } catch { /* gone */ }
+  }
+  const worker = pid('worker.pid');
+  if (worker) killWorker(worker);
+}
+
+/** Whether a process is gone (polled; the runner's parent reaps it). */
+export async function gone(pid, ms = 5000) {
+  for (const t = Date.now(); Date.now() - t < ms; await sleep(50)) {
+    try { process.kill(pid, 0); } catch { return true; }
+  }
+  return false;
 }
 
 /** The worker's pid once it has written it. */

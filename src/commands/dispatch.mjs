@@ -59,8 +59,15 @@ export async function dispatch({ args, flags, io }) {
   // touched the code, and independence holds against it.
   const env = scrubEnv(io.env);
   planSpawn(argv, env, root);
-  run.log({ type: 'dispatch_start', stage: run.stageId, role, adapter: adapterName, model: adapter.model, slice: flags.slice || null });
+  const attempt = sha256(`${process.pid}:${Date.now()}:${Math.random()}`).slice(0, 16);
+  run.log({ type: 'dispatch_start', attempt, stage: run.stageId, role, adapter: adapterName, model: adapter.model, slice: flags.slice || null });
   const r = await runArgv(argv, { cwd: root, input: prompt, timeoutSec: cfg.dispatchTimeoutSec, env, tee: { stdout: io.stdout, stderr: io.stderr } });
+  if (r.spawnFailed) {
+    // The OS never started the adapter: it read nothing and wrote nothing, so it is not a builder.
+    run.log({ type: 'dispatch_failed', attempt, stage: run.stageId, role, model: adapter.model, reason: r.stderr });
+    io.err(`[lockin] could not start ${adapter.cmd}: ${r.stderr}`);
+    return 1;
+  }
   const n = run.events.filter((e) => e.type === 'dispatch').length + 1;
   // Unique per dispatch, so two dispatches running at once never overwrite each other's transcript.
   const logFile = path.join(run.dir, run.stageId, `dispatch-${String(n).padStart(2, '0')}-${role}-${Date.now().toString(36)}-${process.pid}.log`);

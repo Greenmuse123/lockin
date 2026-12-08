@@ -276,8 +276,10 @@ export function assertNoDrift(run) {
  * can't be placed counts as a build: when in doubt, a model is treated as a builder.
  */
 export function builderDispatches(run) {
-  // `dispatch_start` is logged before the adapter runs, so an interrupted builder still counts.
-  return run.events.filter((e) => (e.type === 'dispatch' || e.type === 'dispatch_start') && e.role === 'builder' && (e.stage ? e.stage === '04-build' : legacyStage(run, e) === '04-build'));
+  // `dispatch_start` is logged before the adapter runs, so an interrupted builder still counts; an attempt
+  // the OS confirmed it never started (`dispatch_failed`) does not.
+  const neverStarted = new Set(run.events.filter((e) => e.type === 'dispatch_failed' && e.attempt).map((e) => e.attempt));
+  return run.events.filter((e) => (e.type === 'dispatch' || (e.type === 'dispatch_start' && !neverStarted.has(e.attempt))) && e.role === 'builder' && (e.stage ? e.stage === '04-build' : legacyStage(run, e) === '04-build'));
 }
 
 function legacyStage(run, e) {

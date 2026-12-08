@@ -9,7 +9,7 @@ import { builderDispatches } from '../src/lib/factory.mjs';
 import { commitDrift, treeFingerprint } from '../src/lib/fingerprint.mjs';
 import { _platform, planSpawn } from '../src/lib/exec.mjs';
 import { guardDecision } from '../src/commands/factory.mjs';
-import { APPROVE_ENV, TEST_SRC, advanceTo, cli, git, read, repo, runDir, tmpDir, write } from './helpers.mjs';
+import { APPROVE_ENV, TEST_SRC, advanceTo, before31, cli, git, read, repo, runDir, tmpDir, write } from './helpers.mjs';
 
 const gitRepo = () => {
   const dir = tmpDir();
@@ -125,7 +125,7 @@ const OLD_05_LINE = '1. `node factory/lockin.mjs prove` re-runs every slice and 
 
 // The 05 contract as those versions shipped it: the old first rule, and the gate sentence before it gained
 // a note on single-adapter mode (R29-6).
-const asShipped = (current) => current
+const asShipped = (current) => before31(current)
   .replace(' (unless `independence` is off in `factory/config.json`, as `init --adapters` with one adapter sets it)', '')
   .replace(/^1\. .*$/m, OLD_05_LINE);
 

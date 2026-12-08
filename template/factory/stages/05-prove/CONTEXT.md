@@ -6,9 +6,9 @@ inputs:
   - {run}/03-slice/slices.json
   - {run}/05-prove/?
 ---
-# 05-prove: an independent model proves it works
+# 05-prove: a verifier proves it works
 
-You are not the builder. Assume nothing the builder said is true.
+You are not the builder: a different model, unless `independence` is off in `factory/config.json` (a single adapter), in which case judge the work as a stranger's. Assume nothing the builder said is true.
 
 ## Process
 1. `prove` already ran before you were dispatched; the proof hash is in your prompt. Do not run `prove` yourself: your verdict counts only for the proof you were dispatched for.

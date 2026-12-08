@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openRun } from '../src/lib/factory.mjs';
 import {
-  APPROVE_ENV, GRILL, SPEC, advanceTo, cli, killWorker, read, repo, runDir, sleep, tmpDir, workerPid, workerRunner, workerStopped, write,
+  APPROVE_ENV, GRILL, SPEC, advanceTo, cli, cleanupRunner, gone, killWorker, read, repo, runDir, sleep, tmpDir, workerPid, workerRunner, workerStopped, write,
 } from './helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -61,16 +61,19 @@ await runArgv(['node', 'runner.mjs'], { cwd: process.cwd(), timeoutSec: 60 });`)
   let worker = null;
   try {
     worker = await workerPid(dir);
+    const runner = Number(fs.readFileSync(path.join(dir, 'runner.pid'), 'utf8'));
     await sleep(300);
-    p.kill('SIGINT'); // the runner exits; the worker acknowledges and keeps going
-    await sleep(500);
+    p.kill('SIGINT'); // forwarded: the runner exits, the worker acknowledges and keeps going
+    for (const t = Date.now(); !fs.existsSync(path.join(dir, 'worker.ack')); await sleep(50)) if (Date.now() - t > 5000) throw new Error('the first signal never reached the worker');
+    assert.equal(await gone(runner), true, 'the runner exited on the first signal');
+    assert.equal(await workerStopped(dir), false, 'the worker is still going');
     const t = Date.now();
     p.kill('SIGINT');
     assert.equal(await Promise.race([exited, deadline(10000)]), 130);
     assert.ok(Date.now() - t < 1200, `the second signal acted at once (${Date.now() - t} ms)`);
     assert.equal(await workerStopped(dir), true, 'the worker was killed');
   } finally {
-    if (worker) killWorker(worker);
+    cleanupRunner(dir);
     p.kill('SIGKILL');
   }
 });

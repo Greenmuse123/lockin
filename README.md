@@ -76,7 +76,7 @@ Add `--gemini` to `init` to write a `GEMINI.md` import, and `--ci` to add `.gith
 | **02-spec** | `spec.md` | Problem, Goals, Non-goals, and Acceptance criteria exist, and every criterion is an unchecked `- [ ]` box (plain bullets and pre-ticked boxes are refused) |
 | **03-slice** | `slices.json` | every slice has acceptance items and **argv verify commands**, ids are unique, and `blocked_by` has no cycles. The gate prints every command and **locks the file**: change it afterward and `verify`/`prove` refuse to run |
 | **04-build** | your code | every slice has a recorded **RED before its first GREEN** (test-first is enforced, not suggested), and the gate re-runs every verify command itself |
-| **05-prove** | `proof.md`, `verdict.json` | `prove` passed **on the current tree** (any edit since, ignored build output included, makes it stale), the verifier was **actually dispatched** after that proof and its own `LOCKIN_VERDICT` output line said SHIP for that proof, `verdict.json` agrees and cites the proof's hash, the **verifier's model differs from the builder's** and matches the dispatched one, and a human approved both files |
+| **05-prove** | `proof.md`, `verdict.json` | `prove` passed **on the current tree** (any edit since, ignored build output included, makes it stale), the verifier was **actually dispatched** after that proof and its own `LOCKIN_VERDICT` output line said SHIP for that proof, `verdict.json` agrees and cites the proof's hash, the **verifier's model differs from the builder's** (unless `independence` is off, as `init --adapters` with one adapter sets it) and matches the dispatched one, and a human approved both files |
 | **06-ship** | `ship.md` | the tree still matches the proof, it names a commit that **exists in this repo and holds exactly the proven tree** (same files, ignored build output included, same executable bits, symlink targets, and submodule commits; SHA-1 or SHA-256 repos), and **every check passes**. A PR URL alone passes but is printed and recorded as **unverified** |
 | **07-retro** | `retro.md` | `## Corrections` is a non-empty list or exactly `none`, and every item ends in `check: <id>` (a check that exists **and passes its self-test**) or `prose: <why>`. Prose-only lessons are capped per run |
 
@@ -98,7 +98,7 @@ Not every change deserves a grill. `new --quick` starts a **quick-lane** run for
 node factory/lockin.mjs new --quick "fix the off-by-one in pagination"   # starts at 03-slice
 ```
 
-It skips 01-grill, 02-spec, and 07-retro. It keeps everything that makes the result trustworthy: locked verify commands, RED before GREEN, the proof, the independent verifier, your approval at 05, and the ship check. The lane is written into the run's first ledger event, so it can't be switched later. If you're unsure whether a change is small, it isn't: use the full lane.
+It skips 01-grill, 02-spec, and 07-retro. It keeps everything that makes the result trustworthy: locked verify commands, RED before GREEN, the proof, the verifier (independent unless `independence` is off), your approval at 05, and the ship check. The lane is written into the run's first ledger event, so it can't be switched later. If you're unsure whether a change is small, it isn't: use the full lane.
 
 ## Hidden scenarios (holdout)
 

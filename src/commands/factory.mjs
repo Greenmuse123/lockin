@@ -90,6 +90,7 @@ const GENERATED_BEFORE = {
     '0fccc7dd97ae7fcbe24e93630bf1eb8f8d74462725006ac277be6d3f73f49627',
     'c8f695efa10efafa73faf938dfc6cb40a9c6156f86489b378418310d8be52514',
     'fedae48fdb72c2bca941657b286b92026ae148d27acddf353f2fd2871a271810',
+    '56dd166977e70c84f399a7277a40741db902371add886ded836598982f58441f',
   ],
   'factory/stages/03-slice/CONTEXT.md': [
     '5e64e971bdd3ee49c80b25d195be190223a9d8c770365b4181d983ac4a65b727',
@@ -353,9 +354,10 @@ export async function doctor({ flags, io }) {
     add(fs.existsSync(path.join(root, 'AGENTS.md')) ? 'ok' : 'fail', 'AGENTS.md present', 'lockin init');
     const pre = gitHooksDir(root);
     const hook = pre && readText(path.join(pre, 'pre-commit'));
+    const unreachable = pre && hooksPathProblem(root);
     const top = pre && otherGitTop(root);
-    const hookOk = !top && Boolean(hook) && runsLockinCheck(hook) && hookRunnable(path.join(pre, 'pre-commit'));
-    const hookNote = top ? ` (git runs it at ${top}, so it checks that folder's factory, not this one)` : !hook ? '' : !hookRunnable(path.join(pre, 'pre-commit')) ? ' (the hook file is not executable, so git skips it)' : hook !== PRE_COMMIT ? (hookOk ? ' (from your own hook)' : ' (your own hook; unverified: no unconditional top-level line runs it)') : '';
+    const hookOk = !unreachable && !top && Boolean(hook) && runsLockinCheck(hook) && hookRunnable(path.join(pre, 'pre-commit'));
+    const hookNote = unreachable ? ` (${unreachable})` : top ? ` (git runs it at ${top}, so it checks that folder's factory, not this one)` : !hook ? '' : !hookRunnable(path.join(pre, 'pre-commit')) ? ' (the hook file is not executable, so git skips it)' : hook !== PRE_COMMIT ? (hookOk ? ' (from your own hook)' : ' (your own hook; unverified: no unconditional top-level line runs it)') : '';
     add(hookOk ? 'ok' : 'warn', `git pre-commit runs lockin check${hookNote}`, `${CLI} hooks install --git`);
     const settings = readJson(path.join(root, '.claude', 'settings.json'));
     add(hasHook(settings, 'PreToolUse', GUARD_HOOK, GUARD_MATCHER) ? 'ok' : 'warn', 'Claude Code guard hook installed as lockin writes it (matcher, onFailure: block; needs Claude Code 2.1.295+)', `${CLI} hooks install --claude (repairs an edited entry; or install the lockin plugin)`);
@@ -398,9 +400,36 @@ export async function doctor({ flags, io }) {
 
 // ---------- hooks ----------
 
+/** The hooks path exactly as git reports it (it may start or end with a space), or null without git. */
+function gitHooksSpelling(root) {
+  try {
+    return execFileSync('git', ['rev-parse', '--git-path', 'hooks'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\n$/, '');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Why git cannot reach its hooks folder, or null. On POSIX `..` is applied to the folder before it, so a
+ * missing folder on the way (`gone/../hooks`) stops git, while the same text collapses to a real folder.
+ */
+function hooksPathProblem(root) {
+  const out = gitHooksSpelling(root);
+  if (out === null || process.platform === 'win32') return null;
+  const parts = out.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    if (parts[i] !== '..') continue;
+    const before = parts.slice(0, i).join('/');
+    const at = path.isAbsolute(out) ? before || '/' : `${root}/${before}`;
+    if (!fs.existsSync(at)) return `git's hooks path "${out}" passes through ${at}, which does not exist, so git can never run a hook there`;
+  }
+  return null;
+}
+
 function gitHooksDir(root) {
   try {
-    const out = execFileSync('git', ['rev-parse', '--git-path', 'hooks'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\n$/, ''); // a path may start or end with a space
+    const out = gitHooksSpelling(root);
+    if (out === null) return null;
     // git keeps `..` in the path it reports (`shared/../hooks`), and on POSIX the file system applies it after
     // the links before it: resolve it the way git's open() will, not as text. Windows applies `..` as text.
     if (process.platform === 'win32' || !out.split('/').includes('..')) return path.resolve(root, out);
@@ -669,8 +698,10 @@ export async function hooks({ args, flags, io }) {
   let code = 0;
   if (flags.git || both) {
     const dir = gitHooksDir(root);
+    const unreachable = dir && hooksPathProblem(root);
     const top = dir && otherGitTop(root);
     if (!dir) { io.err('git: not a git repository; skipped'); code = 1; }
+    else if (unreachable) { io.err(`git: ${unreachable}; skipped`); code = 1; }
     else if (top) {
       io.err(`git: this factory is not at the top of its repository (${top}); git runs hooks there, where factory/lockin.mjs is another factory; skipped`);
       code = 1;

@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openRun } from '../src/lib/factory.mjs';
-import { APPROVE_ENV, TEST_SRC, advanceTo, cli, killWorker, repo, sleep, tmpDir, workerPid, workerRunner, workerStopped, write } from './helpers.mjs';
+import { APPROVE_ENV, TEST_SRC, advanceTo, before31, cli, cleanupRunner, gone, killWorker, repo, sleep, tmpDir, workerPid, workerRunner, workerStopped, write } from './helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const POSIX_ONLY = process.platform === 'win32' && 'POSIX process groups';
@@ -49,7 +49,7 @@ await runArgv(['node', 'runner.mjs'], { cwd: process.cwd(), timeoutSec: 60 });`)
     assert.equal(await Promise.race([exited, sleep(10000).then(() => 'deadline')]), 130);
     assert.equal(await workerStopped(dir), true, 'the stubborn worker was killed');
   } finally {
-    if (worker) killWorker(worker);
+    cleanupRunner(dir);
     p.kill('SIGKILL');
   }
 });
@@ -71,7 +71,7 @@ test('R29-6: the installed docs qualify independence for single-adapter mode', a
   const contract = fs.readFileSync(path.join(dir, 'factory', 'stages', '05-prove', 'CONTEXT.md'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(contract, /The two models differ \(unless `independence` is off/);
   // The contract as the previous release shipped it is registered, so `init --upgrade` replaces it.
-  const previous = contract.replace(' (unless `independence` is off in `factory/config.json`, as `init --adapters` with one adapter sets it)', '');
+  const previous = before31(contract).replace(' (unless `independence` is off in `factory/config.json`, as `init --adapters` with one adapter sets it)', '');
   assert.equal(crypto.createHash('sha256').update(previous).digest('hex'), 'fedae48fdb72c2bca941657b286b92026ae148d27acddf353f2fd2871a271810');
   write(dir, 'factory/stages/05-prove/CONTEXT.md', previous);
   assert.equal((await cli(dir, ['init', '--upgrade'])).code, 0);
