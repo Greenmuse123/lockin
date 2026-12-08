@@ -50,6 +50,8 @@ test('R103-1: the recorder reads no git config from outside its demo repo, so a 
   const xdg = scratch(t, 'lockin-xdg-');
   fs.mkdirSync(path.join(xdg, 'git'));
   fs.writeFileSync(path.join(xdg, 'git', 'ignore'), 'greet-empty.test.mjs\n');
+  // Modern git still reads attributes from XDG_CONFIG_HOME: an unknown encoding makes staging fail.
+  fs.writeFileSync(path.join(xdg, 'git', 'attributes'), '* working-tree-encoding=LOCKIN-NO-SUCH-ENC\n');
   const r = record(t, PKG, {
     GIT_CONFIG_GLOBAL: path.join(cfgDir, 'config'), HOME: home, XDG_CONFIG_HOME: xdg,
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: slash(shared),
@@ -73,11 +75,13 @@ test('R103-2: a check-shaped prefix before a long blank run and a prose marker s
 test('R103-3: the recorder test itself (R102-2) passes from a checkout path with spaces', (t) => {
   const pkg = copyPackage(t, ['bin', 'src', 'template', 'scripts', 'hooks', 'skills', 'test', 'examples', 'package.json']);
   assert.match(pkg, / /);
-  const env = { ...process.env };
+  const tmp = scratch(t, 'lockin-nested-tmp-');
+  const env = { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp };
   delete env.NODE_TEST_CONTEXT;
-  const r = spawnSync(process.execPath, ['--test', '--test-name-pattern=R102-2:', path.join('test', 'review-r102.test.mjs')], { cwd: pkg, env, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=R102-2:', path.join('test', 'review-r102.test.mjs')], { cwd: pkg, env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /^# pass 1$/m);
+  assert.deepEqual(fs.readdirSync(tmp), [], 'the nested run removes its transcript folder');
 });
 
 test('R103-4: a step with an unexpected exit status, or a run that does not finish, stops the recording and leaves nothing behind', (t) => {
@@ -96,5 +100,13 @@ test('R103-4: a step with an unexpected exit status, or a run that does not fini
   assert.notEqual(r.status, 0);
   assert.equal(r.written, false);
   assert.match(r.stderr, /recording stopped: the run did not finish/);
+  assert.deepEqual(r.left, []);
+  // A setup failure after the first temp folder exists (as a full disk would cause) leaves nothing either.
+  const setup = "fs.writeFileSync(emptyFile, '');";
+  assert.equal(orig.split(setup).length, 2);
+  fs.writeFileSync(script, orig.replace(setup, "throw new Error('setup failed');"));
+  r = record(t, pkg);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /setup failed/);
   assert.deepEqual(r.left, []);
 });

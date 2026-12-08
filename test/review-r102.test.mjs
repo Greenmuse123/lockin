@@ -24,8 +24,10 @@ test('R102-1: a long spaces-only line around a correction keeps the retro gate l
   assert.deepEqual(underlineLines('a\n- - ---\nb\n> 1. ===\nc\n- foo -\nd\n--\ne\n  -  \nf\n- -x\ng\n1.---\nh\n*=='), [1, 3, 7, 9]);
 });
 
-test('R102-2: the recorder derives the shown install command from the argv it ran', () => {
-  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-rec-')), 'T.md');
+test('R102-2: the recorder derives the shown install command from the argv it ran', (t) => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-rec-'));
+  t.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
+  const out = path.join(outDir, 'T.md');
   const env = { ...process.env, LOCKIN_RECORD_OUT: out };
   delete env.NODE_TEST_CONTEXT;
   const r = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/record-example.mjs', import.meta.url))], { env, encoding: 'utf8' });
