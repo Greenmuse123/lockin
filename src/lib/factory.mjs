@@ -19,7 +19,7 @@ export const DONE = 'done';
 /**
  * Lanes: the full lane runs every stage. The quick lane is for small, well-understood changes: it skips
  * the grill, the spec and the retro, and keeps everything that makes the result trustworthy (locked
- * verify commands, RED before GREEN, the proof, the independent verifier, human approval, the ship check).
+ * verify commands, RED before GREEN, the proof, the verifier, human approval, the ship check).
  * A run's lane is written in its first ledger event, so it can't be changed afterwards.
  */
 export const LANES = { full: [], quick: ['01-grill', '02-spec', '07-retro'] };

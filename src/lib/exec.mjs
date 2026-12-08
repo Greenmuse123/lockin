@@ -31,11 +31,15 @@ export function searchPath(cmd, env = process.env, cwd = process.cwd()) {
     : [''];
   for (const dir of dirs) {
     for (const ext of exts) {
-      const candidate = path.resolve(cwd, dir, cmd + ext);
+      // POSIX applies `..` after the links before it, so the path is joined as text and never normalized:
+      // the kernel walks it exactly as the launch will. Windows applies `..` as text, as path.resolve does.
+      const candidate = _platform.win32 ? path.resolve(cwd, dir, cmd + ext) : `${dir.startsWith('/') ? dir : `${cwd}/${dir}`}/${cmd}`;
       try {
         if (fs.statSync(candidate).isFile()) {
           // On Windows an extensionless match (e.g. an sh shim) is not runnable; prefer a real extension.
           if (_platform.win32 && ext === '' && !/\.(exe|com|bat|cmd)$/i.test(candidate)) continue;
+          // A file this user may not execute is skipped, as a shell would, not reported as found.
+          if (!_platform.win32) fs.accessSync(candidate, fs.constants.X_OK);
           return candidate;
         }
       } catch {

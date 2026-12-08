@@ -11,7 +11,7 @@ The orchestrator runs `node factory/lockin.mjs prove` (it re-runs every slice an
 2. For every acceptance criterion, check the **real thing**: run the CLI, hit the endpoint, open the page, read the actual output. A passing test is necessary, not sufficient.
 3. Hunt for what nobody tested: error paths, empty and huge inputs, criteria with no slice.
 4. If anything is wrong, the verdict is REWORK with specifics. Don't patch it yourself; any edit makes the proof stale.
-5. End your output with one line: `LOCKIN_VERDICT {"verdict":"SHIP","proof":"<hash>"}` (or REWORK). lockin records it from the dispatch transcript, and the gate refuses a `verdict.json` that disagrees.
+5. End your output with one line: `LOCKIN_VERDICT {"verdict":"SHIP","proof":"<hash>"}` (or REWORK). lockin records it from the dispatch transcript, and the gate refuses a `verdict.json` that disagrees (unless `requireDispatchedVerifier` is `false` in `factory/config.json`, for a verifier outside lockin: then nothing compares them).
 6. Write `proof.md` (criterion → how checked → what you saw) and `verdict.json`: `{"verdict":"SHIP|REWORK","proof":"<hash>","builder_model":"...","verifier_model":"...","notes":"..."}`.
 7. Stop there: emit the verdict line and write the two files. lockin records the dispatch only after you return, so the gate cannot pass from inside your session.
 

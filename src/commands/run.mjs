@@ -18,7 +18,7 @@ export const NEXT = {
   '02-spec': 'turn the grill into 02-spec/spec.md with checkbox acceptance criteria (skill: lockin-plan)',
   '03-slice': 'cut tracer-bullet slices into 03-slice/slices.json, each with argv verify commands (skill: lockin-plan)',
   '04-build': `per slice: write the failing test, \`${CLI} verify --slice <id>\` (RED), implement, verify again (GREEN) (skill: lockin-build)`,
-  '05-prove': `\`${CLI} prove\`, then an independent model writes 05-prove/proof.md + verdict.json (skill: lockin-prove)`,
+  '05-prove': `\`${CLI} prove\`, then the verifier (a different model unless \`independence\` is off) writes 05-prove/proof.md + verdict.json (skill: lockin-prove)`,
   '06-ship': 'commit or open the PR; write 06-ship/ship.md with the SHA or PR URL',
   '07-retro': 'list every correction in 07-retro/retro.md; encode each as a check (`lockin learn`) or justify prose (skill: lockin-prove)',
 };
@@ -55,7 +55,7 @@ export async function newRun({ args, flags, io }) {
   const lane = flags.quick ? 'quick' : 'full';
   const id = createRun(root, args.join(' '), { lane });
   const first = stagesFor(lane)[0].id;
-  io.out(`created run ${id} at ${first}${lane === 'quick' ? ' (quick lane: no grill, spec or retro; slices, RED/GREEN, proof, independent verifier, approval and ship still apply)' : ''}`);
+  io.out(`created run ${id} at ${first}${lane === 'quick' ? ' (quick lane: no grill, spec or retro; slices, RED/GREEN, proof, verifier, approval and ship still apply)' : ''}`);
   io.out(`next: ${lane === 'quick' ? QUICK_SLICE : NEXT[first]}`);
   return 0;
 }

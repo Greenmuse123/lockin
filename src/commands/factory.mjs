@@ -440,6 +440,12 @@ function hooksPathProblem(root) {
       return `git's hooks path "${out}" passes through ${parts.slice(0, i).join('/') || '/'}, which ${why}, so git can never run a hook there`;
     }
   }
+  // Resolving `..` after links reads folder names from the file system; one that is not UTF-8 decodes to
+  // U+FFFD, and a hook written under that text would land where git never looks. Refuse (fail closed).
+  if (parts.includes('..')) {
+    const dir = gitHooksDir(root);
+    if (dir && dir.includes('�')) return `git's hooks path "${out}" leads to a folder whose name is not valid UTF-8 (${JSON.stringify(dir)}), so lockin cannot name the folder git uses`;
+  }
   return null;
 }
 
