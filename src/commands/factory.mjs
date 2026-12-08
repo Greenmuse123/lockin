@@ -133,8 +133,18 @@ function blockOf(content) {
   return `${MARK_START}\n${content.trim()}\n${MARK_END}\n`;
 }
 
-/** How init writes a new file's contents (replaceable in tests, to simulate a write that fails part way). */
-export const _initWrite = { write: (fd, text) => fs.writeSync(fd, text) };
+/** How init writes part of a new file (replaceable in tests, to simulate a full disk or a short write). Returns the bytes written. */
+export const _initWrite = { write: (fd, buf, off) => fs.writeSync(fd, buf, off, buf.length - off) };
+
+/** Write all of `text`: a short write is continued, and a write that puts nothing down is an error. */
+function writeAll(fd, text) {
+  const buf = Buffer.from(text);
+  for (let off = 0; off < buf.length;) {
+    const n = _initWrite.write(fd, buf, off);
+    if (!(n > 0)) throw new LockinError(`write stopped after ${off} of ${buf.length} bytes`, 'E_INIT');
+    off += n;
+  }
+}
 
 export async function init({ flags, io }) {
   const target = path.resolve(io.cwd, flags.dir || '.');
@@ -174,7 +184,7 @@ export async function init({ flags, io }) {
         const fd = fs.openSync(item.abs, 'wx');
         created.push(item.abs);
         createdIds.add(identity(item.abs));
-        try { _initWrite.write(fd, item.mode === 'block' ? blockOf(item.content) : item.content); } finally { fs.closeSync(fd); }
+        try { writeAll(fd, item.mode === 'block' ? blockOf(item.content) : item.content); } finally { fs.closeSync(fd); }
         report.created.push(item.rel);
         continue;
       }
@@ -293,7 +303,8 @@ function walkInput(root, given) {
   const DIR = '\0dir';
   const split = (p) => {
     const parts = String(p).split(sep).filter((s) => s && s !== '.');
-    return sep.test(String(p).slice(-1)) || /(^|[\\/])\.$/.test(String(p)) ? [...parts, DIR] : parts;
+    const dotDir = win ? /(^|[\\/])\.$/ : /(^|\/)\.$/; // a POSIX name may end in `\.`
+    return sep.test(String(p).slice(-1)) || dotDir.test(String(p)) ? [...parts, DIR] : parts;
   };
   const spelled = win ? path.resolve(root, given) + (/[\\/]\.?$/.test(String(given)) ? path.sep : '') : (String(given).startsWith('/') ? String(given) : `${root}/${given}`);
   let cur = path.parse(spelled).root;
@@ -306,7 +317,9 @@ function walkInput(root, given) {
     if (c === '..') { cur = path.dirname(cur); continue; }
     const next = path.join(cur, c);
     let st = null;
-    try { st = fs.lstatSync(next); } catch { /* missing */ }
+    try { st = fs.lstatSync(next); } catch (e) {
+      if (e.code !== 'ENOENT') throw new LockinError(`input ${given} cannot be looked up: ${e.code || e.message} at ${path.relative(root, next) || next}`, 'E_PATH');
+    }
     if (!st) return { crossed, end: pending.includes('..') ? null : path.join(next, ...pending.filter((s) => s !== DIR)) };
     if (st.isSymbolicLink()) {
       if (++links > 40) return { crossed, end: null };
@@ -343,7 +356,16 @@ function skippedInput(dirs, walk) {
 function linkSitsIn(dir, entry) {
   const parent = path.dirname(entry);
   if (underSkipped(dir, parent)) return true;
-  return path.basename(entry) === path.basename(dir) && fileId(parent) !== null && fileId(parent) === fileId(path.dirname(dir));
+  const own = entryId(dir);
+  return own !== null && entryId(entry) === own;
+}
+
+/** The identity of a folder entry itself (a link is not followed), reached through its parent's real path. */
+function entryId(p) {
+  try {
+    const s = fs.lstatSync(path.join(fs.realpathSync.native(path.dirname(p)), path.basename(p)), { bigint: true });
+    return `${s.dev}:${s.ino}`;
+  } catch { return null; }
 }
 
 function collectInput(root, runDir, spec, skip = () => false) {
@@ -385,12 +407,19 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
   const runRel = path.relative(root, run.dir).replace(/\\/g, '/');
   const skippedDirs = skipped.map((id) => path.join(run.dir, id));
   const isSkipped = (given) => skippedInput(skippedDirs, walkInput(root, given));
+  const failed = (given) => walkInput(root, given).end === null;
   for (const spec of data.inputs || []) {
     // Only this run's own artifacts of a skipped stage ({run}/02-spec/...); shared references stay. One
     // walk decides (walkInput): where the lookup really ends and every link it crosses are compared with the
     // skipped folders by file identity, so a link either way or another case of a folder's name (on a
     // case-insensitive Windows folder) is the same folder, and a case-distinct folder is not.
     const given = String(spec).replace(/\?$/, '').replace('{run}', runRel);
+    if (failed(given)) {
+      // The kernel fails this lookup (a name below a file, `..` after a missing name, too many links), so
+      // it is never read, whatever another spelling of it would find.
+      if (String(spec).endsWith('?')) continue;
+      throw new LockinError(`required input missing: ${given}`, 'E_INPUT', 'produce it in the earlier stage, or mark the input optional with "?" in the contract');
+    }
     if (isSkipped(given)) continue;
     parts.push(...collectInput(root, run.dir, String(spec), isSkipped));
   }
