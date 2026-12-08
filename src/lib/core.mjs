@@ -251,7 +251,7 @@ export function headings(markdown) {
       continue;
     }
     const line = expandTabs(lines[i]);
-    const blank = line.trim() === '';
+    const blank = /^[ \t]*$/.test(line); // Markdown's blank line: spaces and tabs only (U+00A0 is text)
     if (fence) {
       if (!blank && fence.base > 0 && lead(line) < fence.base) {
         fence = null;
@@ -286,8 +286,8 @@ export function headings(markdown) {
     if (/^ {0,3}>/.test(rest)) {
       // Inside a quote: after "> " a blank line ends its paragraph, and four more columns with no open quoted
       // paragraph are an indented code block.
-      const inner = rest.replace(/^ {0,3}> ?/, '');
-      if (!inner.trim()) para = null;
+      const inner = rest.replace(/^(?: {0,3}> ?)+/, ''); // every nested quote marker, each with its one space of padding
+      if (/^[ \t]*$/.test(inner)) para = null;
       else if (/^ {4}/.test(inner) && !(para && para.quoted)) { indented.add(i); para = null; }
       else para = { quoted: true };
       continue;
@@ -295,6 +295,8 @@ export function headings(markdown) {
     // List markers open (nested) items: "- ```sh" opens a fence inside one.
     let marked = false; // a list marker on this line starts a new item (its first line is never a continuation)
     for (let m; (m = rest.match(/^( {0,3})([-*+]|\d{1,9}[.)])( +|$)/)); ) {
+      // In an open paragraph, an empty item or an ordered item not starting at 1 is a continuation line.
+      if (!marked && para && !para.quoted && (/^[ \t]*$/.test(rest.slice(m[0].length)) || (/\d/.test(m[2]) && parseInt(m[2], 10) !== 1))) break;
       marked = true;
       // Content starts after 1-4 spaces of padding; with none, or five or more (indented code), after one.
       // A blank item (only spaces after the marker) also starts its content one column after the marker.
@@ -440,7 +442,7 @@ export function inlineScan(s) {
     if (s[i] === '<') {
       TAG_AT.lastIndex = i;
       const t = TAG_AT.exec(s);
-      if (t) { tags.push(t[0]); i += t[0].length; continue; }
+      if (t) { tags.push(t[0]); plain += ' '; i += t[0].length; continue; } // a tag separates plain segments
       if (/^<\/?[A-Za-z][A-Za-z0-9-]*(?:\s|$)/.test(s.slice(i))) openTag = true; // may close on a later line
     }
     if (s[i] === '`') {
@@ -449,6 +451,7 @@ export function inlineScan(s) {
       const close = codeClose(s, j, j - i);
       if (close < 0) { openCode = true; text(s.slice(i, j)); i = j; continue; }
       out += s.slice(j, close);
+      plain += ' '; // so does a code span: "&copy`=1`;" holds no reference
       i = close + (j - i);
       continue;
     }

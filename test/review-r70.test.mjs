@@ -36,7 +36,7 @@ test('R70-2: a character reference is found with the same token boundaries as vi
   assert.match(g.err, /a character reference/);
   const literal = await specGate(SPEC.replace(CRIT, '- [ ] greet escapes `&amp;` as written'));
   assert.equal(literal.code, 0, literal.err);
-  assert.equal(inlineScan('<span title="`">&nbsp;</span>').plain, '&nbsp;');
+  assert.equal(inlineScan('<span title="`">&nbsp;</span>').plain.trim(), '&nbsp;'); // R72: a tag leaves a separating space
 });
 
 test('R70-3: inline HTML that renders nothing is refused', async () => {

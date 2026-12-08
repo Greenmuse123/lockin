@@ -199,7 +199,7 @@ export function stripCodeSpans(s) {
 
 /** Inline HTML that shows a reader nothing, or not what is written: refused in governed documents. */
 const HIDDEN_ELEMENTS = new Set(['template', 'script', 'style', 'noscript', 'title', 'head', 'meta', 'link', 'base', 'iframe', 'object', 'embed', 'datalist', 'dialog', 'audio', 'video', 'canvas', 'noembed', 'noframes', 'frameset', 'frame', 'param', 'source', 'track']);
-const hiddenTag = (t) => { const { name, attrs } = tagParts(t); return HIDDEN_ELEMENTS.has(name) || attrs.includes('hidden') || attrs.includes('style'); };
+const hiddenTag = (t) => { const { name, attrs } = tagParts(t); return HIDDEN_ELEMENTS.has(name) || ['hidden', 'style', 'popover'].some((a) => attrs.includes(a)); };
 
 /** A governed section appears at most once: a second copy would be read by a person but not by the gate. */
 function onlyOnce(md, file, names, fail) {
@@ -222,7 +222,7 @@ function onlyOnce(md, file, names, fail) {
     } else if (scan.openCode) {
       fail(`${file}:${i + 1}: a code span that does not close on its line is not supported; close each backtick run on its line`);
     } else if (/<[?!]/.test(scan.plain) || scan.tags.some(hiddenTag)) {
-      fail(`${file}:${i + 1}: HTML a reader does not see (a template, script, style, processing instruction or declaration, or a hidden or styled tag) is not supported; write plain Markdown`);
+      fail(`${file}:${i + 1}: HTML a reader does not see (a template, script, style, processing instruction or declaration, or a hidden, popover or styled tag) is not supported; write plain Markdown`);
     } else if (l.includes(']:')) { // raw: a code span cannot be told from a backtick in a label or title
       fail(`${file}:${i + 1}: "]:" can make a link reference definition, invisible to a reader; write the link inline`);
     } else if (hasOpenLink(l)) {
