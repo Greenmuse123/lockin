@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { _platform, planSpawn, runArgv } from '../src/lib/exec.mjs';
+import { _platform, planSpawn, runArgv, unwrapNpmShim } from '../src/lib/exec.mjs';
 import { tmpDir, write } from './helpers.mjs';
 
 test('runArgv: stdin in, exit code and stdout out, no shell', async () => {
@@ -61,4 +61,33 @@ test('planSpawn: Windows .cmd shims refuse injection in args and in the shim pat
   } finally {
     _platform.win32 = saved;
   }
+});
+
+test('unwrapNpmShim: both npm shim formats run as node + script, so any argument is safe', () => {
+  const dir = tmpDir();
+  write(dir, 'node_modules/tool/cli.js', '');
+  const direct = write(dir, 'direct.cmd', '@ECHO off\r\nGOTO start\r\n:start\r\n"%_prog%"  "%dp0%\\node_modules\\tool\\cli.js" %*\r\n');
+  const viaVar = write(dir, 'viavar.cmd', '@ECHO off\r\nSET "_prog=node"\r\nSET "SCRIPT=%~dp0\\node_modules\\tool\\cli.js"\r\n"%_prog%" "%SCRIPT%" %*\r\n');
+  const expected = path.join(dir, 'node_modules', 'tool', 'cli.js');
+  assert.equal(unwrapNpmShim(direct), expected);
+  assert.equal(unwrapNpmShim(viaVar), expected);
+  assert.equal(unwrapNpmShim(write(dir, 'plain.cmd', '@echo off\r\necho hi\r\n')), null);
+  const saved = _platform.win32;
+  _platform.win32 = true;
+  try {
+    const plan = planSpawn([direct, 'a prompt with spaces & ampersands']);
+    assert.equal(plan.file, process.execPath);
+    assert.deepEqual(plan.args, [expected, 'a prompt with spaces & ampersands']);
+    assert.equal(plan.verbatim, false);
+  } finally {
+    _platform.win32 = saved;
+  }
+});
+
+test('relative commands resolve against the repo cwd, not the caller', () => {
+  const dir = tmpDir();
+  write(dir, 'bin/tool.mjs', '');
+  const plan = planSpawn(['./bin/tool.mjs'], process.env, dir);
+  assert.equal(plan.file, path.join(dir, 'bin', 'tool.mjs'));
+  assert.throws(() => planSpawn(['./bin/tool.mjs'], process.env, tmpDir()), /not found/);
 });

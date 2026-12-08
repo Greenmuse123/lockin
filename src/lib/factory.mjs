@@ -1,17 +1,17 @@
 // Config, stages, and runs. Stage position is DERIVED from the ledger, never stored.
 import fs from 'node:fs';
 import path from 'node:path';
-import { FACTORY_DIR, LockinError, readJson, readText, writeJson, writeText, insideRoot } from './core.mjs';
+import { FACTORY_DIR, LockinError, readJson, readText, sha256, writeJson, writeText, insideRoot } from './core.mjs';
 import { assertChain, appendEvent } from './ledger.mjs';
 
 export const STAGES = [
-  { id: '01-grill', role: 'griller', artifact: 'grill.md', human: true },
-  { id: '02-spec', role: 'planner', artifact: 'spec.md', human: false },
-  { id: '03-slice', role: 'planner', artifact: 'slices.json', human: false },
-  { id: '04-build', role: 'builder', artifact: null, human: false },
-  { id: '05-prove', role: 'verifier', artifact: 'verdict.json', human: true },
-  { id: '06-ship', role: 'builder', artifact: 'ship.md', human: false },
-  { id: '07-retro', role: 'builder', artifact: 'retro.md', human: false },
+  { id: '01-grill', role: 'griller', artifacts: ['grill.md'], human: true },
+  { id: '02-spec', role: 'planner', artifacts: ['spec.md'], human: false },
+  { id: '03-slice', role: 'planner', artifacts: ['slices.json'], human: false },
+  { id: '04-build', role: 'builder', artifacts: [], human: false },
+  { id: '05-prove', role: 'verifier', artifacts: ['proof.md', 'verdict.json'], human: true },
+  { id: '06-ship', role: 'builder', artifacts: ['ship.md'], human: false },
+  { id: '07-retro', role: 'builder', artifacts: ['retro.md'], human: false },
 ];
 
 export const DONE = 'done';
@@ -25,6 +25,8 @@ export const DEFAULT_CONFIG = {
     gemini: { cmd: 'gemini', args: [], model: 'google/gemini' },
   },
   independence: true,
+  requireDispatchedVerifier: true,
+  fingerprintExclude: ['.git/', 'node_modules/', 'factory/runs/', '.next/', '.turbo/', '.cache/', 'coverage/'],
   budgets: { agentsBytes: 6000, contractBytes: 4000, contextBytes: 60000 },
   maxProseLessonsPerRun: 1,
   verifyTimeoutSec: 600,
@@ -51,8 +53,19 @@ export function loadConfig(root) {
   return cfg;
 }
 
+const posInt = (v, max) => Number.isInteger(v) && v > 0 && v <= max;
+
 export function validateConfig(cfg) {
   const problems = [];
+  if (typeof cfg.independence !== 'boolean') problems.push('independence must be true or false');
+  if (typeof cfg.requireDispatchedVerifier !== 'boolean') problems.push('requireDispatchedVerifier must be true or false');
+  for (const k of ['agentsBytes', 'contractBytes', 'contextBytes']) {
+    if (!posInt(cfg.budgets[k], 10_000_000)) problems.push(`budgets.${k} must be a positive integer (bytes)`);
+  }
+  if (!Number.isInteger(cfg.maxProseLessonsPerRun) || cfg.maxProseLessonsPerRun < 0 || cfg.maxProseLessonsPerRun > 100) problems.push('maxProseLessonsPerRun must be an integer from 0 to 100');
+  for (const k of ['verifyTimeoutSec', 'dispatchTimeoutSec']) if (!posInt(cfg[k], 86_400)) problems.push(`${k} must be a positive integer (seconds, max 86400)`);
+  if (!Array.isArray(cfg.fingerprintExclude) || cfg.fingerprintExclude.some((x) => typeof x !== 'string' || !x.endsWith('/'))) problems.push('fingerprintExclude must be a list of folder prefixes ending in "/"');
+  if (!cfg.adapters || typeof cfg.adapters !== 'object') problems.push('adapters must be an object');
   for (const [name, a] of Object.entries(cfg.adapters)) {
     if (!a || typeof a !== 'object') { problems.push(`adapter "${name}" must be an object`); continue; }
     if (typeof a.cmd !== 'string' || !SAFE_ARG.test(a.cmd)) problems.push(`adapter "${name}".cmd must be a plain command name`);
@@ -130,14 +143,25 @@ export function openRun(root, requested) {
   const ledgerFile = path.join(dir, 'ledger.ndjson');
   const events = assertChain(ledgerFile);
   const meta = readJson(path.join(dir, 'run.json')) || { id };
-  const passed = new Set(events.filter((e) => e.type === 'gate_pass').map((e) => e.stage));
+  const passed = new Map();
+  for (const e of events) {
+    if (e.type === 'gate_pass') passed.set(e.stage, e);
+    if (e.type === 'rewind') for (const s of STAGES) if (s.id >= e.to) passed.delete(s.id);
+  }
   const stage = STAGES.find((s) => !passed.has(s.id));
+  // An artifact that changed after its gate passed voids that gate: the run must rewind to it.
+  const drift = [];
+  for (const [id, ev] of passed) {
+    const s = stageById(id);
+    if (s.artifacts.length && ev.artifactHash && bundleHash(dir, s) !== ev.artifactHash) drift.push(id);
+  }
   return {
     id,
     dir,
     meta,
     ledgerFile,
     events,
+    drift,
     stage: stage || null,
     stageId: stage ? stage.id : DONE,
     stageDir: stage ? path.join(dir, stage.id) : null,
@@ -147,6 +171,26 @@ export function openRun(root, requested) {
       return rec;
     },
   };
+}
+
+/** One hash over every artifact a stage owns (missing files count as "-"). */
+export function bundleHash(runDir, stage) {
+  const parts = stage.artifacts.map((name) => {
+    const p = path.join(runDir, stage.id, name);
+    return `${name}:${fs.existsSync(p) ? sha256(fs.readFileSync(p)) : '-'}`;
+  });
+  return sha256(parts.join('\n'));
+}
+
+export function assertNoDrift(run) {
+  if (run.drift.length) {
+    const first = run.drift.slice().sort()[0];
+    throw new LockinError(
+      `artifacts changed after their gate passed: ${run.drift.sort().join(', ')}`,
+      'E_DRIFT',
+      `restore them from git, or reopen the earliest one: node factory/lockin.mjs rewind ${first}`,
+    );
+  }
 }
 
 export function stageById(id) {

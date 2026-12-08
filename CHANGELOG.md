@@ -9,4 +9,8 @@ First public release.
 - Multi-model `dispatch` over stdin with an independence rule; `doctor --smoke` for real harnesses.
 - `learn` and self-tested checks; the retro gate maps every correction to a check (prose capped).
 - Guard hook for Claude Code; git pre-commit hook; Claude Code plugin; 5 Agent Skills.
-- Non-destructive `init` with rollback and `--upgrade`.
+- Non-destructive `init` with rollback, `--upgrade`, and `--ci` (a workflow that runs every check).
+- Drift detection: a passed stage's artifacts are hashed; edits block until restored or `rewind <stage>`.
+- The 05 gate requires a real verifier dispatch after the latest proof (`requireDispatchedVerifier`).
+- The 06 gate verifies the named commit exists and holds the proven tree.
+- Claude Code hooks in exec form with `onFailure: block`; the guard covers PowerShell.

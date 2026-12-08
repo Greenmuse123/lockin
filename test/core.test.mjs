@@ -86,3 +86,30 @@ test('parseArgs: booleans, values, = form, -- passthrough', () => {
     flags: { run: '001', json: true, why: 'a b' },
   });
 });
+
+test('config validation rejects wrong types and out-of-range values', () => {
+  const cfg = (o) => ({ ...DEFAULT_CONFIG, ...o, budgets: { ...DEFAULT_CONFIG.budgets, ...(o.budgets || {}) } });
+  assert.throws(() => validateConfig(cfg({ budgets: { contextBytes: 'unlimited' } })), /budgets.contextBytes/);
+  assert.throws(() => validateConfig(cfg({ independence: 'yes' })), /independence/);
+  assert.throws(() => validateConfig(cfg({ requireDispatchedVerifier: 0 })), /requireDispatchedVerifier/);
+  assert.throws(() => validateConfig(cfg({ verifyTimeoutSec: -1 })), /verifyTimeoutSec/);
+  assert.throws(() => validateConfig(cfg({ fingerprintExclude: ['dist'] })), /fingerprintExclude/);
+  assert.throws(() => validateConfig(cfg({ maxProseLessonsPerRun: 1.5 })), /maxProseLessonsPerRun/);
+  assert.doesNotThrow(() => validateConfig(cfg({})));
+});
+
+test('insideRoot refuses a symlink that points outside the repo', (t) => {
+  const root = tmpDir();
+  const outside = tmpDir();
+  try {
+    fs.symlinkSync(outside, path.join(root, 'escape'), 'junction');
+  } catch {
+    t.skip('symlinks not available here');
+    return;
+  }
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 'x');
+  assert.throws(() => insideRoot(root, 'escape/secret.txt'), /outside/);
+  assert.throws(() => insideRoot(root, 'escape/not-yet.txt'), /outside/);
+  fs.mkdirSync(path.join(root, 'real'));
+  assert.doesNotThrow(() => insideRoot(root, 'real/file.txt'));
+});

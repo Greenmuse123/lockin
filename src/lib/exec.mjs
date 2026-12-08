@@ -7,11 +7,17 @@ import { LockinError } from './core.mjs';
 const SAFE_ARG = /^[A-Za-z0-9_./:=@,+-]+$/;
 const KEEP = 2048;
 
-export function resolveCommand(cmd, env = process.env) {
+// Exported for tests: lets the Windows shim paths be exercised on any OS.
+export const _platform = { win32: process.platform === 'win32' };
+
+export function resolveCommand(cmd, env = process.env, cwd = process.cwd()) {
   if (cmd === 'node') return process.execPath;
-  if (cmd.includes('/') || cmd.includes('\\')) return fs.existsSync(cmd) ? path.resolve(cmd) : null;
+  if (cmd.includes('/') || cmd.includes('\\')) {
+    const abs = path.resolve(cwd, cmd); // relative commands resolve against the repo, not the caller
+    return fs.existsSync(abs) ? abs : null;
+  }
   const dirs = (env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
-  const exts = process.platform === 'win32'
+  const exts = _platform.win32
     ? ['', ...(env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').map((e) => e.toLowerCase())]
     : [''];
   for (const dir of dirs) {
@@ -20,7 +26,7 @@ export function resolveCommand(cmd, env = process.env) {
       try {
         if (fs.statSync(candidate).isFile()) {
           // On Windows an extensionless match (e.g. an sh shim) is not runnable; prefer a real extension.
-          if (process.platform === 'win32' && ext === '' && !/\.(exe|com|bat|cmd)$/i.test(candidate)) continue;
+          if (_platform.win32 && ext === '' && !/\.(exe|com|bat|cmd)$/i.test(candidate)) continue;
           return candidate;
         }
       } catch {
@@ -31,46 +37,69 @@ export function resolveCommand(cmd, env = process.env) {
   return null;
 }
 
-/** Build the actual spawn call. Windows .cmd/.bat shims need cmd.exe, so their args must be shell-safe. */
-export function planSpawn(argv, env = process.env) {
+/**
+ * npm writes .cmd shims that just run `node <script> %*`. Running that script with node directly
+ * avoids cmd.exe entirely, so any argument is safe. Returns the script path or null.
+ */
+export function unwrapNpmShim(shimPath) {
+  let text;
+  try {
+    text = fs.readFileSync(shimPath, 'utf8');
+  } catch {
+    return null;
+  }
+  const vars = {};
+  for (const m of text.matchAll(/SET\s+"?([A-Z_]+)=%~?dp0%?\\([^"\r\n%]+\.[cm]?js)"?/gi)) vars[m[1].toUpperCase()] = m[2];
+  const last = text.split(/\r?\n/).filter((l) => l.includes('%*')).pop();
+  if (!last) return null;
+  let rel = null;
+  const direct = last.match(/"%~?dp0%?\\([^"%]+\.[cm]?js)"/i);
+  if (direct) rel = direct[1];
+  else {
+    for (const m of last.matchAll(/"%([A-Z_]+)%"/gi)) if (vars[m[1].toUpperCase()]) rel = vars[m[1].toUpperCase()];
+  }
+  if (!rel) return null;
+  const script = path.join(path.dirname(shimPath), ...rel.split('\\'));
+  return fs.existsSync(script) ? script : null;
+}
+
+/** Build the actual spawn call. */
+export function planSpawn(argv, env = process.env, cwd = process.cwd()) {
   if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== 'string')) {
     throw new LockinError(`command must be a non-empty array of strings, got ${JSON.stringify(argv)}`, 'E_ARGV');
   }
   const [cmd, ...args] = argv;
-  const resolved = resolveCommand(cmd, env);
-  if (!resolved) {
-    throw new LockinError(`command not found on PATH: ${cmd}`, 'E_NOT_FOUND', `install ${cmd} or fix factory/config.json`);
-  }
-  if (!SAFE_ARG.test(cmd) && cmd !== 'node' && !path.isAbsolute(cmd)) {
+  if (!SAFE_ARG.test(cmd) && !path.isAbsolute(cmd)) {
     throw new LockinError(`unsafe command name: ${cmd}`, 'E_UNSAFE_ARG');
   }
-  if (isShim(resolved)) {
+  const resolved = resolveCommand(cmd, env, cwd);
+  if (!resolved) {
+    throw new LockinError(`command not found: ${cmd}`, 'E_NOT_FOUND', `install ${cmd} or fix the command`);
+  }
+  const display = argv.join(' ');
+  if (_platform.win32 && /\.(cmd|bat)$/i.test(resolved)) {
+    const script = unwrapNpmShim(resolved);
+    if (script) return { file: process.execPath, args: [script, ...args], verbatim: false, display };
+    // A non-npm batch file can only run through cmd.exe, so nothing shell-active may reach it.
     if (/["%!^&|<>()]/.test(resolved)) {
-      throw new LockinError(`refusing to run a .cmd/.bat shim whose path has shell metacharacters: ${resolved}`, 'E_UNSAFE_ARG');
+      throw new LockinError(`refusing to run a .cmd/.bat file whose path has shell metacharacters: ${resolved}`, 'E_UNSAFE_ARG');
     }
     const bad = args.find((a) => !SAFE_ARG.test(a));
     if (bad !== undefined) {
       throw new LockinError(
-        `refusing to pass "${bad}" through cmd.exe to ${path.basename(resolved)} (only [A-Za-z0-9_./:=@,+-] is allowed for .cmd shims)`,
+        `refusing to pass "${bad}" through cmd.exe to ${path.basename(resolved)} (only [A-Za-z0-9_./:=@,+-] is allowed for non-npm batch files)`,
         'E_UNSAFE_ARG',
-        'use a node entry point instead, e.g. ["node", "path/to/script.js", ...]',
+        'call the underlying program directly, e.g. ["node", "path/to/script.js", ...]',
       );
     }
     return {
-      file: process.env.ComSpec || 'cmd.exe',
+      file: env.ComSpec || process.env.ComSpec || 'cmd.exe',
       args: ['/d', '/s', '/c', `""${resolved}" ${args.join(' ')}"`],
       verbatim: true,
-      display: argv.join(' '),
+      display,
     };
   }
-  return { file: resolved, args, verbatim: false, display: argv.join(' ') };
-}
-
-// Exported for tests: lets the shim path be exercised on any OS.
-export const _platform = { win32: process.platform === 'win32' };
-
-function isShim(resolved) {
-  return _platform.win32 && /\.(cmd|bat)$/i.test(resolved);
+  return { file: resolved, args, verbatim: false, display };
 }
 
 function bounded(buf) {
@@ -80,11 +109,11 @@ function bounded(buf) {
 }
 
 /**
- * Run argv. Resolves { code, stdout, stderr, timedOut } with bounded output.
+ * Run argv. Resolves { code, stdout, stderr, timedOut, fullStdout } with bounded stdout/stderr.
  * `tee` streams child output to the given writable streams as it arrives.
  */
-export function runArgv(argv, { cwd, input = null, timeoutSec = 600, env = process.env, tee = null } = {}) {
-  const plan = planSpawn(argv, env);
+export function runArgv(argv, { cwd = process.cwd(), input = null, timeoutSec = 600, env = process.env, tee = null } = {}) {
+  const plan = planSpawn(argv, env, cwd);
   return new Promise((resolve) => {
     const child = spawn(plan.file, plan.args, {
       cwd,

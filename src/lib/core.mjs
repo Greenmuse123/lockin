@@ -68,9 +68,17 @@ export function requireRoot(start) {
 /** Resolve `rel` under `root` and refuse anything that escapes it. */
 export function insideRoot(root, rel) {
   const abs = path.resolve(root, rel);
-  const relBack = path.relative(root, abs);
-  if (relBack.startsWith('..') || path.isAbsolute(relBack)) {
-    throw new LockinError(`path escapes the repo root: ${rel}`, 'E_PATH');
+  const escapes = (base, p) => {
+    const back = path.relative(base, p);
+    return back.startsWith('..') || path.isAbsolute(back);
+  };
+  if (escapes(root, abs)) throw new LockinError(`path escapes the repo root: ${rel}`, 'E_PATH');
+  // Symlinks must not lead outside the repo either (their content could end up in a model prompt).
+  // Check the nearest existing ancestor, so a not-yet-created file under a linked folder is caught too.
+  let probe = abs;
+  while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
+  if (escapes(fs.realpathSync(root), fs.realpathSync(probe))) {
+    throw new LockinError(`path resolves outside the repo root through a symlink: ${rel}`, 'E_PATH');
   }
   return abs;
 }

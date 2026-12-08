@@ -1,7 +1,7 @@
 // Run lifecycle: new, status, gate, approve, verify, prove.
 import path from 'node:path';
 import { LockinError, findRoot, requireRoot } from '../lib/core.mjs';
-import { STAGES, createRun, listRuns, loadConfig, openRun } from '../lib/factory.mjs';
+import { STAGES, assertNoDrift, createRun, listRuns, loadConfig, openRun, stageById } from '../lib/factory.mjs';
 import { readLedger } from '../lib/ledger.mjs';
 import {
   approvalFor, artifactHash, lockedSlices, orderSlices, runSliceVerify, validateStage,
@@ -25,11 +25,25 @@ function rel(root, p) {
   return path.relative(root, p).replace(/\\/g, '/');
 }
 
-function setup(flags, io) {
+function setup(flags, io, { drift = true } = {}) {
   const root = requireRoot(io.cwd);
   const cfg = loadConfig(root);
   const run = openRun(root, flags.run);
+  if (drift) assertNoDrift(run);
   return { root, cfg, run };
+}
+
+export async function rewind({ args, flags, io }) {
+  const { run } = setup(flags, io, { drift: false });
+  const to = args[0];
+  const stage = stageById(to || '');
+  if (!stage) throw new LockinError(`rewind needs a stage id: ${STAGES.map((s) => s.id).join(', ')}`, 'E_USAGE');
+  const passed = run.events.some((e) => e.type === 'gate_pass' && e.stage === to);
+  if (!passed || (run.stage && run.stage.id <= to)) throw new LockinError(`run ${run.id} is not past ${to}; nothing to rewind`, 'E_USAGE');
+  run.log({ type: 'rewind', to, reason: typeof flags.why === 'string' ? flags.why : null });
+  io.out(`rewound run ${run.id} to ${to}. Its gate, and every gate after it, must pass again.`);
+  io.out(`next: ${NEXT[to]}`);
+  return 0;
 }
 
 export async function newRun({ args, io }) {
@@ -82,6 +96,7 @@ export async function status({ flags, io }) {
   }
   const idx = run.stage ? STAGES.indexOf(run.stage) + 1 : 7;
   if (flags.brief) {
+    if (run.drift.length) { io.out(`lockin: run ${run.id} has DRIFT in ${run.drift.join(', ')}; run ${CLI} status`); return 0; }
     io.out(run.stage
       ? `lockin: run ${run.id} at ${run.stageId} (${idx}/7). Next: ${NEXT[run.stageId]}. Gate: ${CLI} gate`
       : `lockin: run ${run.id} is done. Start the next: ${CLI} new "<title>"`);
@@ -93,6 +108,7 @@ export async function status({ flags, io }) {
     return 0;
   }
   io.out(`run ${run.id}: "${run.meta.title}"`);
+  if (run.drift.length) io.out(`DRIFT: ${run.drift.join(', ')} changed after passing their gate. Restore from git, or: ${CLI} rewind ${run.drift.slice().sort()[0]}`);
   io.out(`stage ${run.stageId}${run.stage ? ` (${idx}/7)` : ''}`);
   if (run.stage) {
     io.out(`folder ${rel(root, run.stageDir)}/`);
@@ -207,9 +223,9 @@ export async function prove({ flags, io }) {
     summary.push({ slice: s.id, ok: r.ok, results: r.results.map((x) => ({ argv: x.argv, code: x.code, stdout: x.stdout, stderr: x.stderr })) });
     ok = ok && r.ok;
   }
-  const fp = treeFingerprint(root);
+  const fp = treeFingerprint(root, cfg.fingerprintExclude);
   const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, slices: summary });
-  io.out(`proof ${rec.hash} ${ok ? 'PASSED' : 'FAILED'} over ${fp.files} files (${fp.source})`);
+  io.out(`proof ${rec.hash} ${ok ? 'PASSED' : 'FAILED'} over ${fp.files} files`);
   if (ok) io.out(`verifier: inspect the real behavior, write 05-prove/proof.md, and put "proof": "${rec.hash}" in 05-prove/verdict.json`);
   return ok ? 0 : 1;
 }

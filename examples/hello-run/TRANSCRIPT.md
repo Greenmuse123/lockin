@@ -20,6 +20,46 @@ git: pre-commit installed (.git/hooks/pre-commit)
 [exit 0]
 ```
 
+This recording runs offline, so the two "models" are clearly labeled stub scripts (demo/builder.mjs, demo/verifier.mjs) wired in through the normal adapter config. In a real repo these are `claude -p`, `codex exec -`, or any CLI that reads a prompt on stdin.
+
+`demo/builder.mjs`
+```js
+let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write('[builder stub] received '+d.length+' bytes of scoped context\n'));
+```
+
+`demo/verifier.mjs`
+```js
+let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write('[verifier stub] received '+d.length+' bytes of scoped context\n'));
+```
+
+`factory/config.json` (adapters and roles)
+```json
+{
+  "adapters": {
+    "builder": {
+      "cmd": "node",
+      "args": [
+        "demo/builder.mjs"
+      ],
+      "model": "demo/builder-stub"
+    },
+    "verifier": {
+      "cmd": "node",
+      "args": [
+        "demo/verifier.mjs"
+      ],
+      "model": "demo/verifier-stub"
+    }
+  },
+  "roles": {
+    "griller": "builder",
+    "planner": "builder",
+    "builder": "builder",
+    "verifier": "verifier"
+  }
+}
+```
+
 ```console
 $ node factory/lockin.mjs new "greeting function"
 created run 001-greeting-function at 01-grill
@@ -199,7 +239,7 @@ slice greet-name: RED
     # cancelled 0
     # skipped 0
     # todo 0
-    # duration_ms 73.1537
+    # duration_ms 71.9076
 [exit 1]
 ```
 
@@ -243,7 +283,7 @@ slice greet-empty: RED
     # cancelled 0
     # skipped 0
     # todo 0
-    # duration_ms 76.7687
+    # duration_ms 70.7991
 [exit 1]
 ```
 
@@ -287,8 +327,17 @@ slice greet-name: GREEN
   $ node --test greet.test.mjs  -> exit 0
 slice greet-empty: GREEN
   $ node --test greet-empty.test.mjs  -> exit 0
-proof ae8e341d851b… PASSED over 29 files (git)
-verifier: inspect the real behavior, write 05-prove/proof.md, and put "proof": "ae8e341d851b…" in 05-prove/verdict.json
+proof 792bc916f486… PASSED over 31 files
+verifier: inspect the real behavior, write 05-prove/proof.md, and put "proof": "792bc916f486…" in 05-prove/verdict.json
+[exit 0]
+```
+
+The verdict only counts after the verifier was actually dispatched on this proof:
+
+```console
+$ node factory/lockin.mjs dispatch verifier
+[verifier stub] received 2584 bytes of scoped context
+[lockin] dispatch verifier -> demo/verifier-stub (node demo/verifier.mjs), 2418 bytes of context
 [exit 0]
 ```
 
@@ -303,9 +352,9 @@ verifier: inspect the real behavior, write 05-prove/proof.md, and put "proof": "
 ```json
 {
   "verdict": "SHIP",
-  "proof": "ae8e341d851b91ae6ba1a5923bfe5749db85671a103234f11de79c6f7b19d697",
-  "builder_model": "anthropic/claude",
-  "verifier_model": "anthropic/claude",
+  "proof": "792bc916f4869a634013fccd30f147d0c28e96fbed9f25e9cfedfa404c45b31a",
+  "builder_model": "demo/builder-stub",
+  "verifier_model": "demo/builder-stub",
   "notes": "demo: same model on purpose"
 }
 ```
@@ -314,8 +363,9 @@ A verifier on the builder's own model is rejected:
 
 ```console
 $ node factory/lockin.mjs gate
-gate 05-prove: FAIL (1)
-  - independence: verifier model "anthropic/claude" equals builder model "anthropic/claude"
+gate 05-prove: FAIL (2)
+  - independence: verifier model "demo/builder-stub" equals builder model "demo/builder-stub"
+  - verifier_model "demo/builder-stub" does not match the dispatched verifier "demo/verifier-stub"
 [exit 1]
 ```
 
@@ -323,9 +373,9 @@ gate 05-prove: FAIL (1)
 ```json
 {
   "verdict": "SHIP",
-  "proof": "ae8e341d851b91ae6ba1a5923bfe5749db85671a103234f11de79c6f7b19d697",
-  "builder_model": "anthropic/claude",
-  "verifier_model": "openai/codex",
+  "proof": "792bc916f4869a634013fccd30f147d0c28e96fbed9f25e9cfedfa404c45b31a",
+  "builder_model": "demo/builder-stub",
+  "verifier_model": "demo/verifier-stub",
   "notes": "both criteria observed on the real module"
 }
 ```
@@ -355,7 +405,7 @@ now at 06-ship. next: commit or open the PR; write 06-ship/ship.md with the SHA 
 `factory/runs/001-greeting-function/06-ship/ship.md`
 ```markdown
 # Ship
-Committed 0770432: greet(name) with empty-name fallback.
+Committed e6ce70f: greet(name) with empty-name fallback.
 ```
 
 ```console

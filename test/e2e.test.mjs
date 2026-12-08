@@ -110,7 +110,7 @@ test('03-slice gate prints and locks the commands; editing slices.json afterward
   write(dir, `${rd}/03-slice/slices.json`, JSON.stringify(tampered));
   const v = await cli(dir, ['verify']);
   assert.equal(v.code, 1);
-  assert.match(v.err, /changed after the 03-slice gate/);
+  assert.match(v.err, /changed after the 03-slice gate|changed after their gate passed: 03-slice/);
 });
 
 test('04-build: GREEN without a prior RED fails the gate (test-first is enforced)', async () => {
@@ -138,32 +138,69 @@ test('04-build: the gate re-runs verify, so a regression after GREEN fails', asy
   assert.match(g.err, /verify fails now/);
 });
 
-test('05-prove: stale proof, wrong proof hash, same models, and REWORK are all rejected', async () => {
+test('05-prove: stale proof (tracked, untracked, git-ignored), wrong hash, same models, REWORK, no dispatch', async () => {
   const dir = await repo();
+  write(dir, '.gitignore', 'dist/\n');
+  write(dir, 'dist/bundle.js', 'v1');
   const rd = await advanceTo(dir, '05-prove');
   const p = await cli(dir, ['prove']);
   assert.equal(p.code, 0);
   const hash = p.out.match(/proof ([0-9a-f]{64})/)[1];
   write(dir, `${rd}/05-prove/proof.md`, '# Proof\n');
-  const verdict = (o) => write(dir, `${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'anthropic/claude', verifier_model: 'openai/codex', ...o }));
+  const verdict = (o) => write(dir, `${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'acme/alpha', verifier_model: 'acme/beta', ...o }));
 
-  verdict({ verifier_model: 'Anthropic/Claude' });
+  verdict({});
+  assert.match((await cli(dir, ['gate'])).err, /no successful verifier dispatch after the latest proof/);
+  assert.equal((await cli(dir, ['dispatch', 'verifier'])).code, 0);
+
+  verdict({ verifier_model: 'ACME/Alpha' });
   assert.match((await cli(dir, ['gate'])).err, /independence/);
+  verdict({ verifier_model: 'acme/gamma' });
+  assert.match((await cli(dir, ['gate'])).err, /does not match the dispatched verifier "acme\/beta"/);
   verdict({ proof: 'f'.repeat(64) });
   assert.match((await cli(dir, ['gate'])).err, /latest proof hash/);
   verdict({ verdict: 'REWORK' });
   assert.match((await cli(dir, ['gate'])).err, /not "SHIP"/);
 
   verdict({});
-  write(dir, 'greet.mjs', 'export const greet = (n) => `Hello, ${n}!!`;\n'); // code changed after proof
+  write(dir, 'greet.mjs', 'export const greet = (n) => `Hello, ${n}!!`;\n'); // tracked-style edit
   assert.match((await cli(dir, ['gate'])).err, /changed after the latest proof/);
-  write(dir, 'untracked-new-file.txt', 'x'); // untracked files count too
   write(dir, 'greet.mjs', 'export const greet = (n) => `Hello, ${n}!`;\n');
+  write(dir, 'untracked-new-file.txt', 'x'); // untracked
   assert.match((await cli(dir, ['gate'])).err, /changed after the latest proof/);
   fs.rmSync(path.join(dir, 'untracked-new-file.txt'));
+  write(dir, 'dist/bundle.js', 'v2'); // git-ignored build output counts too
+  assert.match((await cli(dir, ['gate'])).err, /changed after the latest proof/);
+  write(dir, 'dist/bundle.js', 'v1');
   assert.equal((await cli(dir, ['gate'])).code, 3); // fresh again; waits for the human
 });
 
+test('drift: an artifact edited after its gate passed blocks the run until restored or rewound', async () => {
+  const dir = await repo();
+  const rd = await advanceTo(dir, '03-slice');
+  const grill = `${rd}/01-grill/grill.md`;
+  const original = read(dir, grill);
+  write(dir, grill, original.replace('greet returns', 'greet RETURNS'));
+  const g = await cli(dir, ['gate']);
+  assert.equal(g.code, 1);
+  assert.match(g.err, /changed after their gate passed: 01-grill/);
+  assert.match(g.err, /rewind 01-grill/);
+  assert.match((await cli(dir, ['status'])).out, /DRIFT: 01-grill/);
+  write(dir, grill, original); // restoring clears it
+  assert.equal((await cli(dir, ['status', '--json'])).code, 0);
+  write(dir, grill, original.replace('greet returns', 'greet RETURNS'));
+  assert.equal((await cli(dir, ['rewind', '01-grill', '--why', 'decision changed'])).code, 0);
+  assert.equal(JSON.parse((await cli(dir, ['status', '--json'])).out).stage, '01-grill');
+  assert.equal((await cli(dir, ['gate'])).code, 3); // the old approval does not cover the new text
+  assert.match((await cli(dir, ['rewind', '05-prove'])).err, /not past 05-prove/);
+});
+
+test('05 approval covers proof.md too: editing it afterwards is drift', async () => {
+  const dir = await repo();
+  const rd = await advanceTo(dir, '06-ship');
+  write(dir, `${rd}/05-prove/proof.md`, '# Proof\n- rewritten after approval\n');
+  assert.match((await cli(dir, ['gate'])).err, /changed after their gate passed: 05-prove/);
+});
 test('a hand-edited ledger stops every command', async () => {
   const dir = await repo();
   const rd = await advanceTo(dir, '04-build');
@@ -182,14 +219,54 @@ test('stage order: verify and prove refuse to run outside their stage', async ()
   assert.match((await cli(dir, ['prove'])).err, /prove runs in 05-prove/);
 });
 
-test('06-ship needs a SHA or URL and green checks', async () => {
+test('06-ship: the named commit must exist and hold exactly the proven tree', async () => {
   const dir = await repo();
   const rd = await advanceTo(dir, '06-ship');
-  write(dir, `${rd}/06-ship/ship.md`, '# Ship\nshipped it\n');
-  assert.match((await cli(dir, ['gate'])).err, /SHA or the PR URL/);
+  const ship = (body) => write(dir, `${rd}/06-ship/ship.md`, `# Ship\n${body}\n`);
+  ship('shipped it');
+  assert.match((await cli(dir, ['gate'])).err, /commit SHA that exists/);
+  ship('commit deadbeef');
+  assert.match((await cli(dir, ['gate'])).err, /commit SHA that exists/);
+
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'greet');
+  const sha = git(dir, 'rev-parse', 'HEAD');
+  ship(`commit ${sha}`);
+  write(dir, 'late-change.txt', 'not proven');
+  assert.match((await cli(dir, ['gate'])).err, /changed after it was proven/);
+  fs.rmSync(path.join(dir, 'late-change.txt'));
+
+  ship('PR https://github.com/acme/app/pull/12');
+  assert.equal((await cli(dir, ['gate'])).code, 0); // URL accepted (labeled unverified offline)
+});
+
+test('06-ship: a commit that differs from the proven tree is rejected; failing checks block', async () => {
+  const dir = await repo();
+  const rd = await advanceTo(dir, '06-ship');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'greet');
+  const sha = git(dir, 'rev-parse', 'HEAD');
+  write(dir, 'greet.mjs', 'export const greet = () => "changed";\n');
+  git(dir, 'commit', '-q', '-am', 'sneak');
+  write(dir, 'greet.mjs', 'export const greet = (n) => `Hello, ${n}!`;\n');
   write(dir, `${rd}/06-ship/ship.md`, `# Ship\n${git(dir, 'rev-parse', 'HEAD')}\n`);
-  await cli(dir, ['learn', 'pending-lesson', '--why', 'not encoded yet']);
-  assert.match((await cli(dir, ['gate'])).err, /check "pending-lesson" fails/);
+  assert.match((await cli(dir, ['gate'])).err, /is not the proven tree/);
+  write(dir, `${rd}/06-ship/ship.md`, `# Ship\n${sha}\n`);
+  write(dir, 'factory/checks/pending.mjs', "export const id='pending'; export const run = () => ({ ok: false, message: 'nope' });\n");
+  const g = await cli(dir, ['gate']);
+  assert.match(g.err, /check "pending" fails/);
+});
+
+test('02-spec rejects pre-checked criteria; 07-retro rejects stray prose and unanchored check refs', async () => {
+  const dir = await repo();
+  const rd = await advanceTo(dir, '02-spec');
+  write(dir, `${rd}/02-spec/spec.md`, SPEC.replace('- [ ] greet', '- [x] greet'));
+  assert.match((await cli(dir, ['gate'])).err, /start unchecked/);
+
+  const dir2 = await repo();
+  const rd2 = await advanceTo(dir2, '07-retro');
+  write(dir2, `${rd2}/07-retro/retro.md`, '# Retro\n## Corrections\nwe learned a lot\n');
+  assert.match((await cli(dir2, ['gate'])).err, /must be a list or exactly "none"/);
+  write(dir2, `${rd2}/07-retro/retro.md`, '# Retro\n## Corrections\n- check: no-only-tests was considered but skipped\n');
+  assert.match((await cli(dir2, ['gate'])).err, /must end in "check: <id>"/);
 });

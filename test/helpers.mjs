@@ -45,6 +45,15 @@ export async function repo({ adapters } = {}) {
   git(dir, 'config', 'commit.gpgsign', 'false');
   const r = await cli(dir, ['init', ...(adapters ? ['--adapters', adapters] : [])]);
   if (r.code !== 0) throw new Error(`init failed: ${r.err}`);
+  // Two stub "models" (node scripts) so dispatch and independence run for real, offline.
+  write(dir, 'fake-model.mjs', FAKE_MODEL);
+  const cfg = JSON.parse(read(dir, 'factory/config.json'));
+  cfg.adapters = {
+    alpha: { cmd: 'node', args: ['fake-model.mjs', 'alpha'], model: 'acme/alpha' },
+    beta: { cmd: 'node', args: ['fake-model.mjs', 'beta'], model: 'acme/beta' },
+  };
+  cfg.roles = { griller: 'alpha', planner: 'alpha', builder: 'alpha', verifier: 'beta' };
+  write(dir, 'factory/config.json', JSON.stringify(cfg, null, 2));
   return dir;
 }
 
@@ -63,6 +72,11 @@ export function runDir(dir) {
   const id = fs.readFileSync(path.join(dir, 'factory', 'runs', 'CURRENT'), 'utf8').trim();
   return path.join('factory', 'runs', id);
 }
+
+export const FAKE_MODEL = `let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{
+  if (d.includes('LOCKIN_SMOKE_OK')) { process.stdout.write('LOCKIN_SMOKE_OK\\n'); return; }
+  process.stdout.write('model=' + process.argv[2] + ' bytes=' + d.length + ' env=' + (process.env.LOCKIN_APPROVE_NONINTERACTIVE || 'none') + '\\n' + d.slice(0, 400));
+});`;
 
 export const APPROVE_ENV = { LOCKIN_APPROVE_NONINTERACTIVE: '1', LOCKIN_APPROVER: 'tester' };
 
@@ -137,8 +151,10 @@ export async function advanceTo(dir, stageId) {
     if (s === '05-prove') {
       const p = await cli(dir, ['prove']);
       const hash = p.out.match(/proof ([0-9a-f]{64})/)[1];
+      const d = await cli(dir, ['dispatch', 'verifier']);
+      if (d.code !== 0) throw new Error(`verifier dispatch failed: ${d.err}`);
       write(dir, `${rd}/05-prove/proof.md`, '# Proof\n- greet("Ada") checked by running node: Hello, Ada!\n');
-      write(dir, `${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'anthropic/claude', verifier_model: 'openai/codex' }));
+      write(dir, `${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'acme/alpha', verifier_model: 'acme/beta' }));
     }
     if (s === '06-ship') {
       git(dir, 'add', '-A');

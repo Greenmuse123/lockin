@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { LockinError, requireRoot, sha256 } from '../lib/core.mjs';
-import { loadConfig, normalizeModel, openRun } from '../lib/factory.mjs';
+import { assertNoDrift, loadConfig, normalizeModel, openRun } from '../lib/factory.mjs';
 import { runArgv } from '../lib/exec.mjs';
 import { buildContext } from './factory.mjs';
 
@@ -19,6 +19,7 @@ export async function dispatch({ args, flags, io }) {
   const cfg = loadConfig(root);
   if (!role || !cfg.roles[role]) throw new LockinError(`dispatch needs a role: ${Object.keys(cfg.roles).join(', ')}`, 'E_USAGE');
   const run = openRun(root, flags.run);
+  assertNoDrift(run);
   if (!run.stage) throw new LockinError(`run ${run.id} is done`, 'E_STAGE');
   if (run.stage.role !== role) {
     throw new LockinError(`stage ${run.stageId} belongs to the ${run.stage.role}, not the ${role}`, 'E_STAGE', `node factory/lockin.mjs dispatch ${run.stage.role}`);

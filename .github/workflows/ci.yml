@@ -35,4 +35,7 @@ jobs:
           node factory/lockin.mjs check
           node factory/lockin.mjs new "smoke"
           node factory/lockin.mjs status
-          node factory/lockin.mjs doctor || true
+          node factory/lockin.mjs doctor
+          ! node factory/lockin.mjs init --ci
+          node "$GITHUB_WORKSPACE/bin/lockin.mjs" init --dir . --ci
+          test -f .github/workflows/lockin.yml

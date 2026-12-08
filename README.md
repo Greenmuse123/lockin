@@ -64,7 +64,7 @@ node factory/lockin.mjs approve                   # after the grill, and after t
 | Skills only (Codex, Cursor, Gemini, others) | `npx skills add OWNER/lockin` | the 5 skills in `skills/*/SKILL.md` |
 | Offline | `git clone https://github.com/OWNER/lockin && node lockin/bin/lockin.mjs init --dir your-repo` | same as the first |
 
-Add `--gemini` to `init` to write a `GEMINI.md` import. Upgrade the vendored CLI later with `init --upgrade`.
+Add `--gemini` to `init` to write a `GEMINI.md` import, and `--ci` to add `.github/workflows/lockin.yml`, which runs every check on each push and pull request. Upgrade the vendored CLI later with `npx github:OWNER/lockin init --upgrade` (the vendored copy can run everything except `init`).
 
 ---
 
@@ -73,12 +73,20 @@ Add `--gemini` to `init` to write a `GEMINI.md` import. Upgrade the vendored CLI
 | Stage | Artifact | The gate refuses to pass until |
 |---|---|---|
 | **01-grill** | `grill.md` | there's at least one decision, **zero open questions**, no TBD/TODO, and a **human has approved** this exact file (editing it afterward voids the approval) |
-| **02-spec** | `spec.md` | Problem, Goals, Non-goals, and Acceptance criteria exist, with criteria written as `- [ ]` checkboxes |
+| **02-spec** | `spec.md` | Problem, Goals, Non-goals, and Acceptance criteria exist, with criteria written as unchecked `- [ ]` boxes (pre-ticked boxes are refused: nothing is proven yet) |
 | **03-slice** | `slices.json` | every slice has acceptance items and **argv verify commands**, ids are unique, and `blocked_by` has no cycles. The gate prints every command and **locks the file**: change it afterward and `verify`/`prove` refuse to run |
 | **04-build** | your code | every slice has a recorded **RED before its first GREEN** (test-first is enforced, not suggested), and the gate re-runs every verify command itself |
-| **05-prove** | `proof.md`, `verdict.json` | `prove` passed **on the current tree** (any edit since makes it stale), the verdict is SHIP and cites that proof's hash, the **verifier's model differs from the builder's** and matches what was dispatched, and a human approved |
-| **06-ship** | `ship.md` | it names a commit SHA or PR URL, and **every check passes** |
-| **07-retro** | `retro.md` | every correction ends in `check: <id>` (a check that exists **and passes its self-test**) or `prose: <why>`. Prose-only lessons are capped per run |
+| **05-prove** | `proof.md`, `verdict.json` | `prove` passed **on the current tree** (any edit since, ignored build output included, makes it stale), the verifier was **actually dispatched** after that proof, the verdict is SHIP and cites the proof's hash, the **verifier's model differs from the builder's** and matches the dispatched one, and a human approved both files |
+| **06-ship** | `ship.md` | the tree still matches the proof, it names a commit that **exists in this repo and holds exactly the proven tree** (a PR URL is accepted but labeled unverified offline), and **every check passes** |
+| **07-retro** | `retro.md` | `## Corrections` is a list or exactly `none`, and every item ends in `check: <id>` (a check that exists **and passes its self-test**) or `prose: <why>`. Prose-only lessons are capped per run |
+
+**Changing your mind.** Every passed gate records a hash of its artifacts. Edit one afterward and every command stops with `artifacts changed after their gate passed`. Restore the file, or reopen that stage on purpose:
+
+```bash
+node factory/lockin.mjs rewind 01-grill --why "the decision on empty names changed"
+```
+
+That stage and every later gate must pass again, approvals included. The rewind is recorded in the ledger.
 
 ## The self-improving loop
 
@@ -101,7 +109,7 @@ That creates `factory/checks/no-default-exports.mjs`, a stub that **fails until 
 }
 ```
 
-`node factory/lockin.mjs dispatch <role> [--slice id]` builds the stage's scoped prompt, sends it **over stdin** (never through a shell) to that role's command, saves the transcript into the run, and records the model in the ledger. With `"independence": true` (the default), a verifier on the builder's model is refused. Any CLI that reads a prompt from stdin works: add an adapter, and pin a specific model through its args (for example `["exec", "-m", "<model>", "-"]`).
+`node factory/lockin.mjs dispatch <role> [--slice id]` builds the stage's scoped prompt, sends it **over stdin** (never through a shell) to that role's command, saves the transcript into the run, and records the model in the ledger. With `"independence": true` (the default), a verifier on the builder's model is refused. With `"requireDispatchedVerifier": true` (the default), the 05 gate also needs a successful `dispatch verifier` after the latest proof, so a hand-written verdict can't stand in for the independent review. Set it to `false` only if your verifier runs outside lockin, and say so in `proof.md`. Any CLI that reads a prompt from stdin works: add an adapter, and pin a specific model through its args (for example `["exec", "-m", "<model>", "-"]`).
 
 ## What is enforced, and what isn't
 
@@ -111,19 +119,20 @@ lockin's whole point is not overclaiming, so here is the line:
 |---|---|---|
 | Stages run in order; gates are deterministic | **Enforced** | stage position is derived from the ledger; tests in `test/e2e.test.mjs` |
 | Test-first (RED before GREEN) per slice | **Enforced** (that a failing run happened) | recorded verify events; it can't judge whether the test is *good* |
-| Proof matches the code that ships | **Enforced** | content fingerprint of tracked and untracked files |
+| Proof matches the code that ships | **Enforced** | content fingerprint of every file in the tree, git-ignored ones included, minus `fingerprintExclude` (`.git/`, `node_modules/`, `factory/runs/`, common caches); the 06 gate checks the named commit holds that same tree |
+| Passed stages stay passed only while their artifacts are unchanged | **Enforced** | artifact hashes per gate; drift blocks every command until restored or `rewind` |
 | Verify commands can't be swapped after review | **Enforced** | `slices.json` hash locked at the 03 gate |
 | Ledgers aren't silently edited | **Tamper-evident** | sha256 hash chain; anyone with write access *can* recompute it, which is why humans approve |
-| Builder and verifier are different models | **Advisory** | compares declared and dispatched model names; a backend can't attest which model really answered |
-| Agents can't approve, bypass hooks, or edit evidence | **Enforced for Claude Code via hooks; advisory elsewhere** | the PreToolUse guard; approve also needs a TTY. A hook is not an OS sandbox |
+| Builder and verifier are different models | **Advisory** | requires a real verifier dispatch and compares declared and dispatched model names; a backend can't attest which model really answered |
+| Agents can't approve, bypass hooks, or edit evidence | **Best-effort in Claude Code; advisory elsewhere** | the PreToolUse guard (Bash, PowerShell, and file tools; exec form, blocks on failure) catches the common routes: `approve`, `--no-verify`, `-n`, `core.hooksPath`, force-push, and writes to ledgers, config, the vendored tool, and hook settings. It pattern-matches commands, so a determined agent can find a way around it. Approve also needs a TTY. A hook is not an OS sandbox |
 | Artifacts are *correct* | **Not claimed** | gates check form and evidence; the grill and prove approvals are where humans judge truth |
 | Context budgets | **Enforced** (bytes) | `context` fails over `budgets.contextBytes`; token counts shown are estimates (chars/4) |
 
-Multi-model was smoke-tested against real `claude` and `codex` CLIs before release (`doctor --smoke`). CI can't log in to them, so CI tests dispatch against stub adapters. Gemini's adapter is untested.
+Multi-model was smoke-tested against real `claude` and `codex` CLIs before release (`doctor --smoke`). CI can't log in to them, so CI tests dispatch against stub adapters, and the recorded example uses two clearly labeled stub "models". Gemini's adapter is untested.
 
 ## Commands
 
-`init · new · status · context · gate · approve · verify · prove · check · learn · dispatch · doctor · hooks`. Run `node factory/lockin.mjs --help`. Every command exits non-zero on failure and prints the fix.
+`init · new · status · context · gate · approve · rewind · verify · prove · check · learn · dispatch · doctor · hooks`. Run `node factory/lockin.mjs --help`. Every command exits non-zero on failure and prints the fix.
 
 ## Layout it installs
 

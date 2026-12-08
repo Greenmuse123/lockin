@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -211,4 +212,52 @@ test('cli: help, version, unknown command', async () => {
   assert.equal((await cli(dir, ['--version'])).out, '0.1.0');
   assert.equal((await cli(dir, ['nope'])).code, 1);
   assert.ok(runDir);
+});
+
+test('guard covers PowerShell, short flags, mixed case, and Windows paths', () => {
+  const ps = (command) => guardDecision({ tool_name: 'PowerShell', tool_input: { command } }).block;
+  const bash = (command) => guardDecision({ tool_name: 'Bash', tool_input: { command } }).block;
+  const edit = (file_path) => guardDecision({ tool_name: 'Write', tool_input: { file_path } }).block;
+  assert.ok(ps('Set-Content Factory/Config.json "{}"'));
+  assert.ok(ps('Add-Content factory/runs/001-x/ledger.ndjson "{}"'));
+  assert.ok(ps('$env:LOCKIN_APPROVE_NONINTERACTIVE=1; node factory/lockin.mjs approve'));
+  assert.ok(bash('git commit -n -m x'));
+  assert.ok(bash('git commit -am x -n'));
+  assert.ok(bash('git -c core.hooksPath=/dev/null commit -m x'));
+  assert.ok(bash('GIT COMMIT --NO-VERIFY'));
+  assert.ok(!bash('git commit --amend -m x'));
+  assert.ok(!ps('Get-Content factory/config.json'));
+  assert.ok(edit('C:/Repo/FACTORY/Config.json'));
+  assert.ok(edit('C:/repo/factory/runs/CURRENT'));
+  assert.ok(edit('C:/repo/.git/hooks/pre-commit'));
+  assert.ok(edit('C:/repo/.claude/settings.local.json'));
+});
+
+test('hooks install writes exec-form hooks that block on failure', async () => {
+  const dir = await repo();
+  assert.equal((await cli(dir, ['hooks', 'install', '--claude'])).code, 0);
+  const s = JSON.parse(read(dir, '.claude/settings.json'));
+  const pre = s.hooks.PreToolUse[0];
+  assert.equal(pre.matcher, 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit');
+  assert.equal(pre.hooks[0].command, 'node');
+  assert.deepEqual(pre.hooks[0].args, ['${CLAUDE_PROJECT_DIR}/factory/lockin.mjs', 'guard']);
+  assert.equal(pre.hooks[0].onFailure, 'block');
+  assert.equal(s.hooks.SessionStart[0].hooks[0].command, 'node');
+});
+
+test('init --ci adds a workflow that runs the checks; without it, no workflow', async () => {
+  const a = tmpDir();
+  assert.equal((await cli(a, ['init', '--ci'])).code, 0);
+  assert.match(read(a, '.github/workflows/lockin.yml'), /node factory\/lockin\.mjs check/);
+  const b = tmpDir();
+  assert.equal((await cli(b, ['init'])).code, 0);
+  assert.ok(!fs.existsSync(path.join(b, '.github/workflows/lockin.yml')));
+});
+
+test('the vendored copy refuses init with a pointer to the package (it carries no templates)', async () => {
+  const dir = await repo();
+  const r = spawnSync(process.execPath, ['factory/lockin.mjs', 'init', '--ci'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /runs from the lockin package/);
+  assert.doesNotMatch(r.stderr, /unexpected error/);
 });

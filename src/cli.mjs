@@ -9,6 +9,7 @@ export const VERSION = '0.1.0';
 
 const BOOLEAN_FLAGS = new Set([
   'all', 'brief', 'json', 'dry-run', 'force', 'self-test', 'smoke', 'git', 'claude', 'upgrade', 'help', 'version', 'gemini',
+  'ci',
 ]);
 
 export function parseArgs(argv) {
@@ -45,11 +46,12 @@ const COMMANDS = {
   doctor: factoryCmds.doctor,
   hooks: factoryCmds.hooks,
   guard: factoryCmds.guard,
+  rewind: runCmds.rewind,
 };
 
 export const HELP = `lockin ${VERSION}: a verifiable software factory for coding agents
 
-  init [--dir D] [--adapters claude,codex] [--gemini] [--upgrade]
+  init [--dir D] [--adapters claude,codex] [--gemini] [--ci] [--upgrade]
                          install the factory into a repo (non-destructive)
   new "<title>"          start a run at 01-grill
   status [--all] [--brief] [--json]
@@ -58,6 +60,8 @@ export const HELP = `lockin ${VERSION}: a verifiable software factory for coding
                          print the scoped, byte-budgeted context for a stage
   gate                   check the current stage; advance when it passes
   approve                human sign-off at 01-grill and 05-prove (needs a terminal)
+  rewind <stage> [--why "..."]
+                         reopen a passed stage (it and every later gate must pass again)
   verify [--slice ID]    run a slice's verify commands; records RED/GREEN
   prove                  rerun every slice and fingerprint the tree (05-prove)
   check [--self-test] [--json]

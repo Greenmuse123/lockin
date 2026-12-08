@@ -9,7 +9,7 @@ A principle without enforcement is a wish. Each row names the mechanism and the 
 | 1 | The folder structure is the orchestration | ICM | numbered `factory/stages/`; the stage position comes from the run ledger | Enforced | e2e: full run |
 | 2 | Layered context (L0 identity, L1 routing, L2 contract, L3 reference, L4 artifacts) | ICM | `AGENTS.md`, `factory/CONTEXT.md`, stage contracts, `reference/`, `runs/` | Structural | init tests |
 | 3 | Load only what the stage needs | ICM, PT (guard the context window) | `context` emits the contract plus declared inputs only, with a hard byte budget | Enforced | context test |
-| 4 | Every output is an edit surface; state lives in files | ICM | all artifacts are plain md/json in the run folder; a fresh agent resumes from `status` | Structural | status tests |
+| 4 | Every output is an edit surface; state lives in files | ICM | all artifacts are plain md/json in the run folder; a fresh agent resumes from `status`. Editing a passed stage's artifact is detected as drift; `rewind` reopens it explicitly | Enforced | status, drift/rewind tests |
 | 5 | Humans review at stage boundaries | ICM | `approve` at 01 and 05; needs a TTY; bound to the artifact's hash | Enforced (bypassable by a determined local user) | approval tests |
 | 6 | Grill until the design tree is resolved | MP | the 01 gate needs zero open questions, at least one decision, no placeholders | Enforced (form) | grill tests |
 | 7 | Shared language and recorded decisions | MP | `GLOSSARY.md` and `adr/` are 01/02 inputs; the grill skill maintains them | Advisory | none |
@@ -17,14 +17,14 @@ A principle without enforcement is a wish. Each row names the mechanism and the 
 | 9 | Tracer bullets: thin vertical slices with dependencies | MP | `slices.json` schema, `blocked_by` cycle check, verify per slice | Enforced | slice tests |
 | 10 | Red, green, refactor | MP | RED must be recorded before GREEN per slice; the gate re-runs verify | Enforced (that a failing run happened) | build tests |
 | 11 | Deep modules, small steps | MP, PT (laziness protocol) | build skill guidance | Advisory | none |
-| 12 | Prove it works on the real artifact | PT | `prove` re-runs everything and fingerprints the tree; stale proof is rejected | Enforced | prove tests |
-| 13 | Never grade your own work; use different models for different roles | PT, ICM | the independence rule in `dispatch` and the 05 gate; verdict models must match the dispatched ones | Advisory (model identity can't be attested) | dispatch tests |
+| 12 | Prove it works on the real artifact | PT | `prove` re-runs everything and fingerprints the whole tree (ignored build output included); stale proof is rejected; the shipped commit must hold the proven tree | Enforced | prove and ship tests |
+| 13 | Never grade your own work; use different models for different roles | PT, ICM | the independence rule in `dispatch` and the 05 gate; a verifier dispatch after the latest proof is required; verdict models must match the dispatched ones | Advisory (model identity can't be attested) | dispatch and prove tests |
 | 14 | Encode lessons in structure, not prose | PT | `learn` scaffolds a failing check; self-test needs fail-on-bad and pass-on-good; the retro gate caps prose | Enforced | learn/retro tests |
 | 15 | Prose is the weakest layer | PT | the `AGENTS.md` and contract byte budgets are themselves checks | Enforced | check test |
-| 16 | Environment over prompts: hooks and checks, not reminders | PT | the pre-commit hook runs every check; the Claude guard hook blocks approvals, `--no-verify`, force-push, and evidence edits | Enforced in Claude Code and git; advisory elsewhere | hooks/guard tests |
+| 16 | Environment over prompts: hooks and checks, not reminders | PT | the pre-commit hook and `init --ci` workflow run every check; the Claude guard hook (Bash, PowerShell, file tools) blocks approvals, hook bypasses, force-push, and evidence edits | Enforced in git and CI; best-effort in Claude Code (pattern matching, not a sandbox); advisory elsewhere | hooks/guard tests |
 | 17 | Sequence verifiable units | PT | each slice ends green before the gate; each stage gates the next | Enforced | e2e |
 | 18 | Evidence over claims | PT | hash-chained ledger; verify commands locked by hash | Tamper-evident | ledger tests |
-| 19 | Commands are code; untrusted text is data | all three | argv only, no shell; prompt over stdin; `.cmd` shim args restricted | Enforced | exec tests |
+| 19 | Commands are code; untrusted text is data | all three | argv only, no shell; prompt over stdin; npm `.cmd` shims run as node + script; other batch files get restricted args; context paths can't escape the repo, symlinks included | Enforced | exec and core tests |
 
 ## Where the doctrines disagree, and how lockin settles it
 - **Prose versus structure.** ICM and MP add markdown (contracts, glossary, ADRs). PT calls prose the weakest layer. lockin keeps prose for *routing and judgment*, and moves every *rule* that can be checked into `factory/checks/`. Prose that only restates a check is deleted, and prose budgets are checked.

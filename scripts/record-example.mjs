@@ -38,6 +38,19 @@ git('config', 'user.name', 'demo');
 note('## Install');
 sh('npx github:OWNER/lockin init', [path.join(pkg, 'bin', 'lockin.mjs'), 'init']);
 sh('node factory/lockin.mjs hooks install --git', L('hooks', 'install', '--git'));
+note('This recording runs offline, so the two "models" are clearly labeled stub scripts (demo/builder.mjs, demo/verifier.mjs) wired in through the normal adapter config. In a real repo these are `claude -p`, `codex exec -`, or any CLI that reads a prompt on stdin.');
+const stub = (who) => `let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write('[${who} stub] received '+d.length+' bytes of scoped context\\n'));\n`;
+file('demo/builder.mjs', stub('builder'));
+file('demo/verifier.mjs', stub('verifier'));
+const cfgPath = path.join(repo, 'factory/config.json');
+const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+cfg.adapters = {
+  builder: { cmd: 'node', args: ['demo/builder.mjs'], model: 'demo/builder-stub' },
+  verifier: { cmd: 'node', args: ['demo/verifier.mjs'], model: 'demo/verifier-stub' },
+};
+cfg.roles = { griller: 'builder', planner: 'builder', builder: 'builder', verifier: 'verifier' };
+fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+md.push('\n`factory/config.json` (adapters and roles)\n```json\n' + JSON.stringify({ adapters: cfg.adapters, roles: cfg.roles }, null, 2) + '\n```\n');
 sh('node factory/lockin.mjs new "greeting function"', L('new', 'greeting function'));
 const rd = `factory/runs/${fs.readFileSync(path.join(repo, 'factory/runs/CURRENT'), 'utf8').trim()}`;
 const APPROVE = { LOCKIN_APPROVE_NONINTERACTIVE: '1', LOCKIN_APPROVER: 'demo-human' };
@@ -78,12 +91,14 @@ sh('node factory/lockin.mjs gate', L('gate'));
 note('## 05-prove: an independent model, on the real artifact');
 const proof = sh('node factory/lockin.mjs prove', L('prove'));
 const hash = proof.out.match(/proof ([0-9a-f]{64})/)[1];
+note('The verdict only counts after the verifier was actually dispatched on this proof:');
+sh('node factory/lockin.mjs dispatch verifier', L('dispatch', 'verifier'));
 const real = execFileSync(process.execPath, ['-e', "import('./greet.mjs').then(m=>console.log(JSON.stringify([m.greet('Ada'), m.greet('')])))"], { cwd: repo }).toString().trim();
 file(`${rd}/05-prove/proof.md`, `# Proof\n- greet("Ada") -> ran \`node -e\` against greet.mjs: ${real}\n- greet("") -> same run, second value. Both criteria observed directly, not only via tests.\n`);
-file(`${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'anthropic/claude', verifier_model: 'anthropic/claude', notes: 'demo: same model on purpose' }, null, 2));
+file(`${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'demo/builder-stub', verifier_model: 'demo/builder-stub', notes: 'demo: same model on purpose' }, null, 2));
 note('A verifier on the builder\'s own model is rejected:');
 sh('node factory/lockin.mjs gate', L('gate'));
-file(`${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'anthropic/claude', verifier_model: 'openai/codex', notes: 'both criteria observed on the real module' }, null, 2));
+file(`${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'demo/builder-stub', verifier_model: 'demo/verifier-stub', notes: 'both criteria observed on the real module' }, null, 2));
 sh('node factory/lockin.mjs gate', L('gate'));
 sh('node factory/lockin.mjs approve   # the human', L('approve'), APPROVE);
 sh('node factory/lockin.mjs gate', L('gate'));
