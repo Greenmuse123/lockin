@@ -33,9 +33,12 @@ test('R16-2: a long quoted assignment is read in linear time', () => {
   }
 });
 
-test('R16-3: the guard reads relative and ~ holdout paths the way the tool would', async () => {
+test('R16-3: the guard reads relative and ~ holdout paths the way the tool would', async (t) => {
   const dir = await repo();
   const name = `lockin-qa-${crypto.randomBytes(4).toString('hex')}`;
+  const sibling = path.join(path.dirname(dir), name); // the holdout exists, as it would in use
+  fs.mkdirSync(sibling);
+  t.after(() => fs.rmSync(sibling, { recursive: true, force: true }));
   const bash = (env, command) => cli(dir, ['guard'], { env, stdin: JSON.stringify({ tool_name: 'Bash', cwd: dir, tool_input: { command } }) }).then((r) => r.code);
   const readF = (env, file_path) => cli(dir, ['guard'], { env, stdin: JSON.stringify({ tool_name: 'Read', cwd: dir, tool_input: { file_path } }) }).then((r) => r.code);
   const rel = { LOCKIN_HOLDOUT: `../${name}` };

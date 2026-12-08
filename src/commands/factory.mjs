@@ -483,7 +483,9 @@ export function runsLockinCheck(text) {
     if (exits.some((x) => x[1] === 'return' || !/^[1-9]\d*$/.test(x[2])) || handsOff) return false;
     // A line ending in `&&`, `||` or `|` (a comment may follow) continues on the next line, which then runs
     // only on a condition: unverified, like a backslash continuation.
-    if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*(#.*)?$/.test(t)) return false;
+    // A here-document (`<<`) turns the lines after it into text, so a check line there might only be
+    // printed: unverified.
+    if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*(#.*)?$|<</.test(t)) return false;
   }
   return false;
 }
@@ -596,33 +598,78 @@ const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * core.hooksPath points outside the repo. It is protected like .git/hooks.
  */
 /**
- * Whether a tool call names the holdout folder (`holdout`: its absolute spellings). A path is matched as
- * the folder itself or something under it, never a sibling sharing its prefix (`vault` is not
- * `vault-docs`, nor `vault notes`). A relative path or one starting with `~` is read the way the tool would
- * read it, against `cwd` and `home`, both as written and normalized. In a shell command every word is such
- * a path; an absolute spelling is also found in the command text, ending at a shell word boundary.
+ * The words of a shell command as the shell would split them: quotes ('...', "...") keep spaces inside a
+ * word; whitespace and ; & | ( ) < > end one. `--opt=value` also yields `value`. Good enough to find paths.
  */
-function holdoutNamed(input, shell, holdout, cwd, home) {
+function shellWords(cmd) {
+  const words = [];
+  let w = '';
+  let q = null;
+  let has = false;
+  const end = () => { if (has) words.push(w); w = ''; has = false; };
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (q) {
+      if (c === q) q = null;
+      else if (q === '"' && c === '\\' && i + 1 < cmd.length && '"\\$`'.includes(cmd[i + 1])) w += cmd[++i];
+      else w += c;
+    } else if (c === '"' || c === "'") { q = c; has = true; }
+    else if (/[\s;&|()<>]/.test(c)) end();
+    else { w += c; has = true; }
+  }
+  end();
+  return words.flatMap((x) => (x.includes('=') ? [x, x.slice(x.indexOf('=') + 1)] : [x]));
+}
+
+/**
+ * Where a path really leads: the canonical path of its longest existing head (the file system resolves
+ * links and `..` in it, in its own order), with the rest appended. Null when nothing of it exists.
+ */
+function canonicalPath(p) {
+  const tail = [];
+  let head = p;
+  for (let n = 0; n < 128; n++) {
+    try {
+      return path.join(fs.realpathSync.native(head), ...tail.reverse());
+    } catch { /* not there: try its parent */ }
+    const dir = path.dirname(head);
+    if (dir === head) return null;
+    tail.push(path.basename(head));
+    head = dir;
+  }
+  return null;
+}
+
+/**
+ * Whether a tool call names the holdout folder (`holdout`: its spellings). A path is matched as the folder
+ * itself or something under it, never a sibling sharing its prefix (`vault` is not `vault-docs`, nor
+ * `vault notes`). A relative path or one starting with `~` is read the way the tool would read it, against
+ * `cwd` and `home`. Paths are compared as written and canonically (where the file system takes them), never
+ * by collapsing `..` as text, which on POSIX can name another folder. In a shell command every word is such
+ * a path (quotes respected); an absolute spelling is also found in the command text. Grep's search text is
+ * not a path; a Glob pattern is resolved against its own base folder.
+ */
+function holdoutNamed(tool, input, shell, holdout, cwd, home) {
   const norm = (s) => s.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  const hs = holdout.map(norm).filter(Boolean);
+  const hs = [...new Set(holdout.flatMap((h) => [h, canonicalPath(h)]).filter(Boolean).map(norm))].filter(Boolean);
   if (!hs.length) return false;
   const under = (p) => hs.some((h) => p === h || p.startsWith(`${h}/`));
-  const forms = (w) => {
+  const named = (w, base = cwd) => {
     let x = w;
     if (home && (x === '~' || x.startsWith('~/') || x.startsWith('~\\'))) x = `${home}${x.slice(1)}`;
-    const out = [x];
-    if (!path.isAbsolute(x) && cwd) out.push(`${cwd}${path.sep}${x}`, path.resolve(cwd, x));
-    else if (path.isAbsolute(x)) out.push(path.resolve(x));
-    return out.map(norm);
+    if (!path.isAbsolute(x)) {
+      if (!base) return under(norm(x));
+      x = `${base}${path.sep}${x}`;
+    }
+    const c = canonicalPath(x);
+    return under(norm(x)) || (c !== null && under(norm(c)));
   };
-  const files = [input.file_path, input.notebook_path, input.path].filter((x) => typeof x === 'string');
-  if (files.some((p) => forms(p).some(under))) return true;
-  const base = typeof input.path === 'string' ? input.path : cwd;
-  if (typeof input.pattern === 'string' && forms(input.pattern).concat(base ? forms(`${base}${path.sep}${input.pattern}`) : []).some(under)) return true;
+  if ([input.file_path, input.notebook_path, input.path].some((p) => typeof p === 'string' && named(p))) return true;
+  if (tool === 'Glob' && typeof input.pattern === 'string' && named(input.pattern, typeof input.path === 'string' ? input.path : cwd)) return true;
   if (shell && typeof input.command === 'string') {
     const text = norm(input.command);
     if (hs.some((h) => new RegExp(`${escapeRe(h)}(?=$|[/\\s"'\`;|&()<>*?,])`).test(text))) return true;
-    if (input.command.split(/[\s;&|()<>`"'=]+/).filter(Boolean).some((w) => forms(w).some(under))) return true;
+    if (shellWords(input.command).some((w) => named(w))) return true;
   }
   return false;
 }
@@ -638,7 +685,7 @@ export function guardDecision(payload, { hooksDir = null, holdout = null, cwd = 
   const shell = payload && /^(Bash|PowerShell)$/.test(payload.tool_name);
   if (shell && reach.some((x) => x.includes('lockin_holdout'))) return { block: true, why: 'hidden scenarios (LOCKIN_HOLDOUT) are not for agents' };
   // `holdout`: the folder's spellings (as configured, canonical); a tool call naming any of them is refused.
-  if (holdoutNamed(input, shell, [].concat(holdout || []), cwd, home)) return { block: true, why: 'hidden scenarios are not for agents' };
+  if (holdoutNamed(payload && payload.tool_name, input, shell, [].concat(holdout || []), cwd, home)) return { block: true, why: 'hidden scenarios are not for agents' };
   let pathRules = PATH_RULES;
   let writeRules = SHELL_WRITE_RULES;
   if (hooksDir && hooksDir.toLowerCase() !== '.git/hooks') {
