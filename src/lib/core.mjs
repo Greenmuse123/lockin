@@ -375,6 +375,16 @@ export function listItemText(line) {
   return m[1] ? m[2].trimEnd() : '';
 }
 
+/**
+ * True when text shows a reader a letter or digit once link destinations and titles are removed (everything
+ * from "](" to the next space, then an optional quoted title). Character references are refused in governed
+ * documents, so they need no decoding here.
+ */
+export function showsText(text) {
+  const visible = String(text).replace(/\]\(\S*(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\)?/g, ']');
+  return /[\p{L}\p{N}]/u.test(visible);
+}
+
 /** A thematic break: three or more of one of "-", "*", "_" (spaces between allowed), at 0-3 columns. */
 const THEMATIC = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 
@@ -383,7 +393,7 @@ const THEMATIC = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
  * break, with a letter or digit. (Link reference definitions are refused in governed documents.)
  */
 export function hasProse(text) {
-  return String(text || '').split('\n').some((l) => /^ {0,3}\S/.test(expandTabs(l)) && !THEMATIC.test(expandTabs(l)) && /[\p{L}\p{N}]/u.test(l));
+  return String(text || '').split('\n').some((l) => /^ {0,3}\S/.test(expandTabs(l)) && !THEMATIC.test(expandTabs(l)) && showsText(l));
 }
 
 function expandTabs(line) {
@@ -460,7 +470,7 @@ export function listItems(text) {
     .map(listItemText) // every character, a pasted line separator too; indented code is not an item
     .filter(Boolean)
     .map((t) => t.trim())
-    .filter((t) => /[\p{L}\p{N}]/u.test(t)); // an item a reader sees says something
+    .filter(showsText); // an item a reader sees says something (an empty link label does not)
 }
 
 export const PLACEHOLDER = /\b(TBD|TODO|FIXME|XXX)\b|\bOPEN:/;

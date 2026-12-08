@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { hasProse, headings, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
+import { hasProse, headings, showsText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -204,12 +204,20 @@ function onlyOnce(md, file, names, fail) {
   const { code, delims } = headings(md);
   splitLines(md).forEach((l, i) => {
     if (code.has(i) || delims.has(i)) return;
-    const content = l.replace(/^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*/, ''); // after quote and list markers
-    if (stripCodeSpans(l).includes('<!--')) fail(`${file}:${i + 1}: an HTML comment hides text from a reader; delete it (or quote "<!--" in a code span)`);
-    else if (/^ {0,3}(?:<[!?]|<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$))/.test(content)) {
+    // Container content: after any mix of quote and list markers (a list item inside a quote, and the reverse).
+    const content = l.replace(/^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))*/, '');
+    const bare = stripCodeSpans(l);
+    // A comment beside an inline tag is ambiguous (a backtick in an attribute changes the pairing): refused too.
+    if (bare.includes('<!--') || (l.includes('<!--') && /<\/?[A-Za-z]/.test(l))) fail(`${file}:${i + 1}: an HTML comment hides text from a reader; delete it (or quote "<!--" in a code span)`);
+    else if (/&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/.test(bare)) {
+      fail(`${file}:${i + 1}: a character reference (like "&nbsp;") shows a reader another character; type the character itself`);
+    } else if (/^[ \t]*>/.test(l) && /^ {0,3}(?:`{3,}|~{3,})/.test(content)) {
+      fail(`${file}:${i + 1}: a fence inside a block quote is not supported; put the example in an unquoted fence`);
+    } else if (bare.includes(']:')) {
+      fail(`${file}:${i + 1}: "]:" can make a link reference definition, invisible to a reader; write the link inline`);
+    }
+    if (/^ {0,3}(?:<[!?]|<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$))/.test(content)) {
       fail(`${file}:${i + 1}: an HTML block is not read as Markdown; write plain Markdown (a fence for an example)`);
-    } else if (/^ {0,3}\[(?:[^\]\\]|\\.)+\]:/.test(content)) {
-      fail(`${file}:${i + 1}: a link reference definition is invisible to a reader; write the link inline`);
     } else if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(content) && /<[!?/A-Za-z]|\[|`/.test(content)) {
       fail(`${file}:${i + 1}: a heading in a governed document is plain text (no links, HTML or code)`);
     }
@@ -270,7 +278,7 @@ const VALIDATORS = {
     const items = lines.filter((x) => x.item).map((x) => x.item);
     if (items.length === 0) fail('acceptance criteria must be unchecked checkbox items: "- [ ] user can ..."');
     if (items.some((i) => /^\[[xX]\]/.test(i))) fail('acceptance criteria start unchecked ("- [ ]"); nothing is proven yet at 02-spec');
-    for (const i of items.filter((x) => !/^\[[ xX]\]\s+\S/.test(x))) fail(`every acceptance criterion is a "- [ ]" checkbox; this one is not: "${i}"`);
+    for (const i of items.filter((x) => !/^\[[ xX]\]\s+\S/.test(x) || !showsText(x.slice(3)))) fail(`every acceptance criterion is a "- [ ]" checkbox; this one is not: "${i}"`);
     for (const l of lines.filter((x) => x.item === null)) fail(`"## Acceptance criteria" holds only checkbox items; stray text: "${l.raw}"`);
     noPlaceholders(md, 'spec.md', fail);
   },

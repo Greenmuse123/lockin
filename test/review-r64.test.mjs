@@ -74,7 +74,7 @@ test('R64-4: indented code or a link definition alone is not a non-empty spec se
     const s = await specGate(SPEC.replace('No greeting exists.', body));
     assert.equal(s.code, 1, body);
     // Since R65 a link reference definition is refused outright.
-    assert.match(s.err, /needs a non-empty "## Problem" section|link reference definition is invisible/, body);
+    assert.match(s.err, /needs a non-empty "## Problem" section|link reference definition/, body);
   }
 });
 

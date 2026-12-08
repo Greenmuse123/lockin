@@ -63,7 +63,8 @@ export function builtinChecks(cfg) {
           try {
             p = insideRoot(root, `${FACTORY_DIR}/stages/${d}/CONTEXT.md`);
           } catch (e) { problems.push(`${d}: ${e.message}`); continue; }
-          const text = readMarkdown(p);
+          let text;
+          try { text = readMarkdown(p); } catch (e) { problems.push(`${d}: CONTEXT.md unreadable (${e.code || e.message})`); continue; }
           if (text === null) { problems.push(`${d}: CONTEXT.md missing`); continue; }
           const bytes = Buffer.byteLength(text);
           if (bytes > cfg.budgets.contractBytes) problems.push(`${d}: ${bytes} bytes > ${cfg.budgets.contractBytes}`);

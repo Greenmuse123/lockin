@@ -50,7 +50,7 @@ test('R65-3: an escaped backtick does not open a code span that would hide a com
 test('R65-4: a reference definition over two lines or a rule alone is not spec prose', async () => {
   const ref = await specGate(SPEC.replace('No greeting exists.', '[policy]:\n/guide'));
   assert.equal(ref.code, 1);
-  assert.match(ref.err, /link reference definition is invisible/);
+  assert.match(ref.err, /link reference definition/);
   const rule = await specGate(SPEC.replace('No greeting exists.', '***'));
   assert.equal(rule.code, 1);
   assert.match(rule.err, /needs a non-empty "## Problem" section/);
@@ -64,7 +64,7 @@ test('R65-5: a rule or an invisible item is not a decision', async () => {
   assert.match(rule.err, /needs a "## Decisions" section with at least one item/);
   const ref = await grillGate('# Grill\n## Decisions\n- [policy]: /guide\n## Open questions\nnone\n');
   assert.equal(ref.code, 1);
-  assert.match(ref.err, /link reference definition is invisible/);
+  assert.match(ref.err, /link reference definition/);
   const mark = await grillGate('# Grill\n## Decisions\n- ***\n## Open questions\nnone\n');
   assert.equal(mark.code, 1);
   assert.match(mark.err, /needs a "## Decisions" section with at least one item/);
