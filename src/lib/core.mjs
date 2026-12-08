@@ -817,11 +817,27 @@ export function listItems(text) {
 export const PLACEHOLDER = /\b(TBD|TODO|FIXME|XXX)\b|\bOPEN:/;
 
 /**
- * A line as a reader roughly sees it: emphasis underscores at word edges removed ("_TODO_" shows TODO;
- * "TODO_COUNT" stays one word), every asterisk removed (asterisk emphasis works inside a word: "T**BD**"
- * shows TBD; "**OPEN**:" shows OPEN:), and backslashes before ASCII punctuation removed ("OPEN\:" shows OPEN:).
+ * A line as a reader roughly sees it, for the placeholder check: link destinations dropped ("[OPEN](d.md):"
+ * shows OPEN:), code spans joined to their neighbors as written ("T`BD`" shows TBD; "`TO*DO`" keeps its
+ * asterisk), and outside code every asterisk and link bracket removed ("T**BD**" shows TBD), escaping
+ * backslashes removed ("OPEN\:" shows OPEN:) and underscores at word edges removed ("_OPEN_:" shows OPEN:;
+ * "TODO_COUNT" stays one word).
  */
-const edgeUnderscores = (s) => s.replace(/(^|[^\p{L}\p{N}_])_+/gu, '$1 ').replace(/_+(?=[^\p{L}\p{N}_]|$)/gu, ' ').replace(/\*+/g, '').replace(/\\(?=[!-/:-@[-`{-~])/g, '');
+const edgeUnderscores = (s) => {
+  // One inlineScan pass: link destinations are gone and code spans are literal. Outside code, asterisks,
+  // link brackets and escaping backslashes show nothing, and underscores at word edges are emphasis.
+  const { out, kinds } = visibleScan(s);
+  const LIT = { _: '\u0002', '*': '\u0003', '[': '\u0004', ']': '\u0005' }; // code and escaped characters stay literal
+  let v = '';
+  for (let i = 0; i < out.length; i++) {
+    const k = kinds[i];
+    if (k === 'e') { v += LIT[out[i + 1]] || out[i + 1]; i++; continue; } // "\:" shows ":"
+    v += k === 'p' ? out[i] : LIT[out[i]] || out[i];
+  }
+  // Underscores at word edges first ("T*_BD_*" is emphasis inside emphasis), then the marks themselves.
+  return v.replace(/(^|[^\p{L}\p{N}_\u0002])_+/gu, '$1').replace(/_+(?=[^\p{L}\p{N}_\u0002]|$)/gu, '').replace(/[*[\]]/g, '')
+    .replace(/[\u0002-\u0005]/g, (c) => Object.keys(LIT).find((key) => LIT[key] === c));
+};
 
 export function placeholders(text) {
   return splitLines(text)
