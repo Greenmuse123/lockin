@@ -301,10 +301,13 @@ function walkInput(root, given) {
   // A trailing `/` or `/.` asks for a folder: DIR stays on the queue after the last name, so a file there is a
   // failed lookup (ENOTDIR), as in the kernel, even when the name came from a link target.
   const DIR = '\0dir';
+  const DOT = '\0dot'; // a final `/.`: DIR, plus a lookup of `.` inside the folder (search permission)
+  const marks = (x) => x !== DIR && x !== DOT;
   const split = (p) => {
     const parts = String(p).split(sep).filter((s) => s && s !== '.');
     const dotDir = win ? /(^|[\\/])\.$/ : /(^|\/)\.$/; // a POSIX name may end in `\.`
-    return sep.test(String(p).slice(-1)) || dotDir.test(String(p)) ? [...parts, DIR] : parts;
+    if (dotDir.test(String(p))) return [...parts, win ? DIR : DOT];
+    return sep.test(String(p).slice(-1)) ? [...parts, DIR] : parts;
   };
   const spelled = win ? path.resolve(root, given) + (/[\\/]\.?$/.test(String(given)) ? path.sep : '') : (String(given).startsWith('/') ? String(given) : `${root}/${given}`);
   let cur = path.parse(spelled).root;
@@ -314,6 +317,12 @@ function walkInput(root, given) {
   while (pending.length) {
     const c = pending.shift();
     if (c === DIR) continue; // reached only when cur is a folder (checked below)
+    if (c === DOT) {
+      try { fs.statSync(`${cur}/.`); } catch (e) { // not path.join: the kernel must search `cur` for `.`
+        throw new LockinError(`input ${given} cannot be looked up: ${e.code || e.message} at ${path.relative(root, cur) || cur}/.`, 'E_PATH');
+      }
+      continue;
+    }
     if (c === '..') {
       if (!win) {
         try { fs.statSync(`${cur}/..`); } catch (e) { // not path.join: the kernel must search `cur` for `..`
@@ -328,7 +337,7 @@ function walkInput(root, given) {
     try { st = fs.lstatSync(next); } catch (e) {
       if (e.code !== 'ENOENT') throw new LockinError(`input ${given} cannot be looked up: ${e.code || e.message} at ${path.relative(root, next) || next}`, 'E_PATH');
     }
-    if (!st) return { crossed, end: pending.includes('..') ? null : path.join(next, ...pending.filter((s) => s !== DIR)) };
+    if (!st) return { crossed, end: pending.includes('..') ? null : path.join(next, ...pending.filter(marks)) };
     if (st.isSymbolicLink()) {
       if (++links > 40) return { crossed, end: null };
       crossed.push(next);
@@ -367,7 +376,23 @@ function linkSitsIn(dir, entry) {
   const own = entryId(dir);
   // Same containing folder (by identity) and the same entry in it (by identity, so any case of its name):
   // a hard link to the same link inode elsewhere is a different entry.
-  return own !== null && fileId(parent) !== null && fileId(parent) === fileId(path.dirname(dir)) && entryId(entry) === own;
+  if (own === null || fileId(parent) === null || fileId(parent) !== fileId(path.dirname(dir)) || entryId(entry) !== own) return false;
+  // Two names in one folder can be hard links to one link inode: compare the names the folder holds.
+  const a = listedName(entry);
+  return a !== null && a === listedName(dir);
+}
+
+/**
+ * The name a folder entry is listed under: the spelled name when the folder lists it, else the one listed
+ * name equal to it ignoring case (a case-insensitive folder found it under another case), else null.
+ */
+function listedName(p) {
+  let names;
+  try { names = fs.readdirSync(path.dirname(p)); } catch { return null; }
+  const base = path.basename(p);
+  if (names.includes(base)) return base;
+  const ci = names.filter((n) => n.toLowerCase() === base.toLowerCase());
+  return ci.length === 1 ? ci[0] : null;
 }
 
 /** The identity of a folder entry itself (a link is not followed), reached through its parent's real path. */
@@ -388,7 +413,15 @@ function collectInput(root, runDir, spec, skip = () => false, failed = () => fal
     throw new LockinError(`required input missing: ${relPath}`, 'E_INPUT', 'produce it in the earlier stage, or mark the input optional with "?" in the contract');
   }
   if (fs.statSync(abs).isDirectory()) {
-    return fs.readdirSync(abs)
+    return fs.readdirSync(abs, { encoding: 'buffer' })
+      .map((raw) => {
+        const name = raw.toString();
+        // Two different byte names can decode to one string (an invalid byte becomes U+FFFD): refuse instead.
+        if (/\.(md|json|txt)$/.test(name) && !Buffer.from(name).equals(raw)) {
+          throw new LockinError(`input folder ${relPath} holds a file name that is not valid UTF-8 (${JSON.stringify(name)})`, 'E_INPUT', 'rename that file');
+        }
+        return name;
+      })
       .filter((f) => /\.(md|json|txt)$/.test(f))
       .sort()
       .map((f) => `${relPath.replace(/\/$/, '')}/${f}`)
@@ -792,6 +825,9 @@ export function lockinCheckLine(text) {
   // A carriage return is part of the word the shell passes on (`--staged\r` is not `--staged`), and
   // shells disagree about it: a hook holding one is unverified.
   if (String(text).includes('\r')) return null;
+  // A POSIX shell splits words on space and tab only: any other whitespace (a nonbreaking space, a form
+  // feed) is part of a word there but a boundary to a JavaScript `\s`, so a hook holding one is unverified.
+  if (/[^\S \t\n]/.test(String(text))) return null;
   const lines = String(text).split('\n');
   let setE = false;
   // The interpreter line counts too: `#!/bin/sh -n` only checks syntax and `-s` reads commands from stdin
@@ -922,8 +958,21 @@ export async function hooks({ args, flags, io }) {
     } else {
       const file = path.join(dir, 'pre-commit');
       const existing = rawText(file);
-      const ours = existing === null || existing === PRE_COMMIT || OLD_PRE_COMMITS.includes(existing.replace(/\r\n/g, '\n'));
-      if (!ours && runsLockinCheck(existing)) {
+      let entry = null;
+      try { entry = fs.lstatSync(file); } catch { /* absent */ }
+      // Ownership only: a checked-out copy of lockin's own hook with CRLF endings is still lockin's, and is
+      // rewritten with LF below.
+      const lf = existing === null ? null : existing.replace(/\r\n/g, '\n');
+      const ours = existing === null || lf === PRE_COMMIT || OLD_PRE_COMMITS.includes(lf);
+      if (existing === null && entry) {
+        // A link whose target is missing (or anything else that is there but cannot be read as a file):
+        // writing would create a file wherever the link points.
+        io.err(`git: ${file} is a link to a missing file (or not a readable file); left as is. Restore its target, or remove it, and run hooks install again`);
+        code = 1;
+      } else if (!ours && existing.includes('\r')) {
+        io.err(`git: ${file} exists and is not lockin's, and has carriage returns (CRLF line endings), which the shell passes on as part of each line, so it is unverified; left as is. Convert it to LF line endings, make sure it has this unconditional top-level line, and run hooks install again:\n  node factory/lockin.mjs check --staged || exit 1`);
+        code = 1;
+      } else if (!ours && runsLockinCheck(existing)) {
         // The owner's own hook already runs the check: never overwrite it.
         if (!hookRunnable(file)) {
           io.err(`git: ${file} is yours and runs lockin check, but it is not executable, so git skips it: chmod +x it`);
