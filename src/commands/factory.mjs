@@ -475,7 +475,9 @@ export function runsLockinCheck(text) {
     // block the commit too.
     const exits = [...t.matchAll(/(?:^|[\s;&|(])(exit|return)(?=\s|;|\)|$)\s*([^\s;)&|]*)/g)];
     if (exits.some((x) => x[1] === 'return' || !/^[1-9]\d*$/.test(x[2])) || /^exec\s/.test(t)) return false;
-    if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)/.test(t)) return false;
+    // A line ending in `&&`, `||` or `|` (a comment may follow) continues on the next line, which then runs
+    // only on a condition: unverified, like a backslash continuation.
+    if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*(#.*)?$/.test(t)) return false;
   }
   return false;
 }
@@ -640,7 +642,7 @@ export async function guard({ io }) {
   } catch {
     return 0; // not a hook payload; nothing to judge
   }
-  const d = guardDecision(payload, { hooksDir: hooksDirFor(typeof payload.cwd === 'string' ? payload.cwd : io.cwd), holdout: holdoutDir(io.env) });
+  const d = guardDecision(payload, { hooksDir: hooksDirFor(typeof payload.cwd === 'string' ? payload.cwd : io.cwd), holdout: holdoutDir(io.env) && path.resolve(holdoutDir(io.env)) }); // the guard matches normalized text
   if (d.block) {
     io.err(`lockin guard: blocked. ${d.why}.`);
     return 2;

@@ -33,9 +33,14 @@ test('R12-1: a leading U+FEFF in a committed name is kept, so a renamed file doe
   assert.ok(commitDrift(dir, sha, proven(dir)), 'the renamed file does not');
 });
 
-test('R12-2: a working-tree name that is not UTF-8 stops the proof', { skip: WIN && 'Windows file names are UTF-16' }, () => {
+test('R12-2: a working-tree name that is not UTF-8 stops the proof', { skip: WIN && 'Windows file names are UTF-16' }, (t) => {
   const dir = tmpDir();
-  fs.writeFileSync(Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([0xff]), Buffer.from('.txt')]), 'hidden\n');
+  try {
+    fs.writeFileSync(Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([0xff]), Buffer.from('.txt')]), 'hidden\n');
+  } catch (e) {
+    if (e.code === 'EILSEQ') return t.skip('this file system (APFS) refuses names that are not UTF-8');
+    throw e;
+  }
   fs.writeFileSync(path.join(dir, '�.txt'), 'shown\n');
   assert.throws(() => treeFingerprint(dir), /not valid UTF-8/);
 });

@@ -32,42 +32,74 @@ export function holdoutDir(env) {
   const raw = key ? env[key] : null;
   if (!raw || !raw.trim()) return null;
   const v = raw.trim();
-  return path.resolve(v === '~' || v.startsWith('~/') || v.startsWith('~\\') ? path.join(os.homedir(), v.slice(1)) : v);
+  // Absolute, but not normalized: `..` must be applied after the links before it are followed.
+  const p = v === '~' || v.startsWith('~/') || v.startsWith('~\\') ? `${os.homedir()}${v.slice(1)}` : v;
+  return path.isAbsolute(p) ? p : `${process.cwd()}${path.sep}${p}`;
 }
 
-const real = (p) => {
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+class Undecodable extends Error {}
+/** A path read from the file system as bytes; one that is not UTF-8 would name another path as a string. */
+const decodePath = (buf) => {
   try {
-    return fs.realpathSync.native(p);
+    return strictUtf8.decode(buf);
   } catch {
-    return null;
+    throw new Undecodable();
   }
 };
 
+const real = (p) => {
+  let buf;
+  try {
+    buf = fs.realpathSync.native(p, { encoding: 'buffer' });
+  } catch {
+    return null;
+  }
+  return decodePath(buf);
+};
+
 /**
- * The path as written, then the path after each link on it is replaced by its target, one component at
- * a time from the root, the rest of the path carried along: /s/qa/suite, /repo/hidden/suite, /vault/suite.
+ * Every folder the path passes through while the file system resolves it: one component at a time from
+ * the root, a link replaced by its target with the rest of the path carried along, and `..` applied only
+ * after the folder before it is resolved (as the kernel does). /s/qa/suite with qa -> /repo/hidden and
+ * hidden -> /vault visits /s, /s/qa, /repo, /repo/hidden, /vault, /vault/suite.
  */
 export function spellings(start) {
   const out = [start];
-  let cur = path.resolve(start);
-  for (let n = 0; n < 40; n++) {
-    const { root } = path.parse(cur);
-    const parts = cur.slice(root.length).split(path.sep).filter(Boolean);
-    let prefix = root;
-    let next = null;
-    for (let k = 0; k < parts.length && !next; k++) {
-      prefix = path.join(prefix, parts[k]);
-      let st;
-      try { st = fs.lstatSync(prefix); } catch { return out; }
-      if (st.isSymbolicLink()) {
-        // Windows reports a junction's target in its long form (\\?\C:\...).
-        const target = path.resolve(path.dirname(prefix), fs.readlinkSync(prefix).replace(/^\\\\\?\\/, ''));
-        next = path.join(target, ...parts.slice(k + 1));
-      }
+  const sepRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+  const split = (p) => {
+    const { root } = path.parse(p);
+    return [root, p.slice(root.length).split(sepRe).filter(Boolean)];
+  };
+  // Not path.resolve: it would apply `..` to the text before links are followed.
+  let [prefix, queue] = split(path.isAbsolute(start) ? start : `${process.cwd()}${path.sep}${start}`);
+  let links = 0;
+  while (queue.length) {
+    const c = queue.shift();
+    if (c === '.') continue;
+    if (c === '..') {
+      prefix = path.dirname(prefix);
+      out.push(prefix);
+      continue;
     }
-    if (!next) return out;
+    const next = path.join(prefix, c);
     out.push(next);
-    cur = next;
+    let st;
+    try {
+      st = fs.lstatSync(next);
+    } catch {
+      return out;
+    }
+    if (!st.isSymbolicLink()) {
+      prefix = next;
+      continue;
+    }
+    if (++links > 40) return out;
+    // Windows reports a junction's target in its long form (\\?\C:\...).
+    const target = decodePath(fs.readlinkSync(next, { encoding: 'buffer' })).replace(/^\\\\\?\\/, '');
+    const [root, parts] = split(path.isAbsolute(target) ? target : `${prefix}${path.sep}${target}`);
+    prefix = root;
+    queue = [...parts, ...queue];
   }
   return out;
 }
@@ -83,6 +115,15 @@ export function within(parent, child) {
  * `error` names no path, scenario or file content (an agent may be reading); `detail` does, for a human.
  */
 export function loadHoldout(root, env) {
+  try {
+    return loadHoldoutPaths(root, env);
+  } catch (e) {
+    if (e instanceof Undecodable) return { error: `the ${HOLDOUT_ENV} path leads through a name that is not valid UTF-8; use plain names` };
+    throw e;
+  }
+}
+
+function loadHoldoutPaths(root, env) {
   const dir = holdoutDir(env);
   if (!dir) return { error: `config "holdout" is on, but ${HOLDOUT_ENV} is not set: point it at a folder outside this repo holding ${HOLDOUT_FILE}` };
   const realDir = real(dir);
