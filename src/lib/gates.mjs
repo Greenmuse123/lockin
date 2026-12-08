@@ -204,7 +204,7 @@ const hiddenTag = (t) => { const { name, attrs } = tagParts(t); return HIDDEN_EL
 /**
  * The reason after a retro item's last eligible "prose:" marker, or null. The marker is plain text (never
  * code-span content or an autolink address), starts the visible text or follows a visible space or tab,
- * and its reason is the visible text after that same marker, holding a letter or digit.
+ * and its reason is the visible text after that same marker, holding a letter or digit and no other marker.
  */
 export function proseReason(item) {
   const { out, kinds } = visibleScan(item);
@@ -216,11 +216,14 @@ export function proseReason(item) {
   }
   if (at < 0) return null;
   const reason = out.slice(at + 6).trim();
+  // Emphasis and link punctuation are not rendered: a reason that still reads as another marker once they
+  // are dropped ("**prose:**", "[](/u)prose:") is ambiguous and refused.
+  if (/prose\s*:/i.test(reason.replace(/[*_~[\]`\\<>]/g, ''))) return null;
   return /[\p{L}\p{N}]/u.test(reason) ? reason : null;
 }
 
 /** A plain link: a label without brackets, backticks, backslashes or autolinks, then an address of visible ASCII-safe characters. */
-const PLAIN_LINK = /\[[^[\]`\\\x00-\x1f]*\]\([^\x00-\x20\x7f()<>"'[\]\\`]*\)/g;
+const PLAIN_LINK = /\[[^[\]`\\\x00-\x1f\x7f]*\]\([^\x00-\x20\x7f()<>"'[\]\\`]*\)/g;
 /**
  * True when a line with link syntax is anything but plain links among plain text. Read on the inlineScan
  * skeleton, so autolinks and code spans take the characters a renderer gives them (first to start wins):

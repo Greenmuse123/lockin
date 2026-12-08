@@ -415,9 +415,22 @@ const exactName = (name) => String(name).replace(/\s+/g, ' ').trim().toLowerCase
  */
 export function listItemText(line) {
   if (THEMATIC.test(expandTabs(line))) return null; // "* * *" is a rule, not an item
-  const m = expandTabs(line).match(/^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:( {1,4})(?! )([\s\S]*)|[ \t]*)$/);
-  if (!m) return null;
-  return m[1] ? m[2].trimEnd() : '';
+  // Columns locate the prefix (tabs to 4-column stops); the content is returned as written, so a tab inside
+  // a code span stays a tab, as a renderer keeps it.
+  let col = 0;
+  let i = 0;
+  const step = () => { col = line[i] === '\t' ? col + 4 - (col % 4) : col + 1; i++; };
+  while (line[i] === ' ' || line[i] === '\t') step();
+  if (col > 3) return null;
+  const marker = /^(?:[-*+]|\d{1,9}[.)])/.exec(line.slice(i));
+  if (!marker) return null;
+  for (let k = 0; k < marker[0].length; k++) step();
+  const markEnd = col;
+  while (line[i] === ' ' || line[i] === '\t') step();
+  if (i === line.length) return ''; // a bare marker
+  const pad = col - markEnd;
+  if (pad < 1 || pad > 4) return null; // no padding, or an indented code block
+  return line.slice(i).trimEnd();
 }
 
 /**
