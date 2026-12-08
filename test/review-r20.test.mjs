@@ -65,6 +65,7 @@ test('R20-2b: a POSIX path with repeated leading separators is compared canonica
   fs.symlinkSync(vault, path.join(base, 'alias'));
   const readTool = (file_path) => guardDecision({ tool_name: 'Read', tool_input: { file_path } }, { holdout: [vault], cwd }).block;
   assert.equal(readTool(`//${base}/alias/scenarios.json`), true);
+  assert.equal(readTool(`/${base}/alias/scenarios.json`), true, 'exactly two leading separators');
   assert.equal(readTool(`//${base}/QA Vault-old/x`), false);
 });
 

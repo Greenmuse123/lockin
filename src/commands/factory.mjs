@@ -468,29 +468,32 @@ export function runsLockinCheck(text) {
       }
       continue;
     }
-    const m = t.match(/^(exec\s+)?node\s+["']?(?:\.\/)?factory\/lockin\.mjs["']?\s+check(?:\s+--staged)?(\s*\|\|\s*exit\s+([1-9]\d*))?\s*$/);
+    // Every rule below reads the code without its comment (`... check --staged # snapshot` is the check).
+    const code = withoutComment(t);
+    const m = code.match(/^(exec\s+)?node\s+["']?(?:\.\/)?factory\/lockin\.mjs["']?\s+check(?:\s+--staged)?(\s*\|\|\s*exit\s+([1-9]\d*))?\s*$/);
     if (m) {
       if (t !== l) return false;
       if (m[1] || m[2]) return true;
       return setE || lines.slice(i + 1).every((x) => !x.trim() || x.trim().startsWith('#'));
     }
-    if (/^(exec\s+)?node\s+["']?(\.\/)?factory\/lockin\.mjs["']?\s+check(\s|$)/.test(t)) return false; // || true, &, pipes: unverified
+    if (/^(exec\s+)?node\s+["']?(\.\/)?factory\/lockin\.mjs["']?\s+check(\s|$)/.test(code)) return false; // || true, &, pipes: unverified
     // A line that may end the hook successfully before the check (`exit`, `exit 0`, `|| exit 0`, `exit $x`,
     // `return`, `exec`) means nothing after it counts. `exit 1` and other literal failures are fine: they
     // block the commit too.
-    const exits = [...t.matchAll(/(?:^|[\s;&|(])(exit|return)(?=\s|;|\)|$)\s*([^\s;)&|]*)/g)];
+    const exits = [...code.matchAll(/(?:^|[\s;&|(])(exit|return)(?=\s|;|\)|$)\s*([^\s;)&|]*)/g)];
     // `exec`, `eval`, `source` or `.` hands control to something else, which may exit successfully without
     // coming back (`[ -x ./shared ] && exec ./shared`, `STAGE=x exec ./shared`, `command -p exec ./shared`).
     // Whatever prefixes it, such a word anywhere on a line before the check makes the hook unverified (a
     // word inside quoted text counts too: fail closed). One linear pass over the words, no backtracking.
-    const handsOff = t.split(/[\s;&|()<>`"'=]+/).some((w) => w === 'exec' || w === 'eval' || w === 'source' || w === '.');
+    const handsOff = code.split(/[\s;&|()<>`"'=]+/).some((w) => w === 'exec' || w === 'eval' || w === 'source' || w === '.');
     if (exits.some((x) => x[1] === 'return' || !/^[1-9]\d*$/.test(x[2])) || handsOff) return false;
-    // A line ending in `&&`, `||` or `|` (a comment may follow) continues on the next line, which then runs
-    // only on a condition: unverified, like a backslash continuation.
-    // A here-document (`<<`) turns the lines after it into text, so a check line there might only be
-    // printed: unverified.
-    // Judged on the code without its comment: `test -n "$CI" && { # CI only` opens a conditional group.
-    if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*(#.*)?$|<</.test(withoutComment(t))) return false;
+    // A line ending in `&&`, `||` or `|` continues on the next line, which then runs only on a condition:
+    // unverified, like a backslash continuation. A here-document (`<<`) turns the lines after it into text,
+    // so a check line there might only be printed: unverified.
+    if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*$|<</.test(code)) return false;
+    // A `{` word outside quotes opens a group, whatever follows it on the line (`test -n "$CI" && { echo
+    // CI; ...`): the lines after it may run only on a condition.
+    if (/(^|[\s;&|()])\{(\s|$)/.test(code.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""'))) return false;
     // A quote left open at the end of a line continues on the next lines as text (a multi-line
     // `printf '...'` message), and an open `$(...)`, backtick or `(` runs the next lines in a subshell (a
     // captured report), where `exec` and a failure don't end the hook: a check line there is unverified.
@@ -660,13 +663,22 @@ const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * backtick in PowerShell (`QA` Vault`, where `\` is a path separator); PowerShell's `<# ... #>` block
  * comments are skipped. `--opt=value` also yields `value`.
  */
-function shellWords(cmd, powershell = false) {
+function shellWords(cmd, powershell = false, depth = 0) {
   const esc = powershell ? '`' : '\\';
   const words = [];
   let w = '';
   let q = null;
   let has = false;
-  const end = () => { if (has) words.push(w); w = ''; has = false; };
+  // PowerShell: an unquoted comma makes an array for a cmdlet (`'a','b'` is two paths), but a native
+  // program gets the whole text as one argument (`node x.mjs a,b/c`). Both readings are kept.
+  let group = null;
+  const end = (comma = false) => {
+    if (comma) group = `${group ?? ''}${w},`;
+    else if (group !== null) { words.push(group + w); group = null; }
+    if (has) words.push(w);
+    w = '';
+    has = false;
+  };
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i];
     if (q === "'") {
@@ -690,11 +702,23 @@ function shellWords(cmd, powershell = false) {
     } else if (c === '#' && !has) {
       const nl = cmd.indexOf('\n', i);
       i = nl === -1 ? cmd.length : nl;
-    } else if (/[\s;&|()<>]/.test(c) || (!powershell && c === '`') || (powershell && c === ',')) end(); // PowerShell: `a,b` is an array of two paths
+    } else if (powershell && c === ',') end(true);
+    else if (/[\s;&|()<>]/.test(c) || (!powershell && c === '`')) end();
     else { w += c; has = true; }
   }
   end();
-  return words.flatMap((x) => {
+  // A command string handed to another shell (`sh -c 'ls a b'`, `pwsh -Command '...'`) is split by that
+  // shell's rules too.
+  const nested = [];
+  if (depth < 4) {
+    for (let k = 1; k < words.length - 1; k++) {
+      const name = path.basename(words[k - 1]).toLowerCase().replace(/\.exe$/, '');
+      const flag = words[k].toLowerCase();
+      if (/^(sh|bash|dash|ksh|zsh)$/.test(name) && /^-[a-z]*c$/.test(flag)) nested.push(...shellWords(words[k + 1], false, depth + 1));
+      if (/^(pwsh|powershell)$/.test(name) && /^-(c|command)$/.test(flag)) nested.push(...shellWords(words[k + 1], true, depth + 1));
+    }
+  }
+  return words.concat(nested).flatMap((x) => {
     // PowerShell takes a parameter's value after a colon (`-LiteralPath:'\\server\share\x'`): the value
     // is the path, the word as a whole is not one.
     const param = powershell && x.match(/^-[A-Za-z][\w-]*:(.+)$/s);
@@ -779,8 +803,10 @@ function holdoutNamed(tool, input, shell, holdout, cwd, home) {
     // time (two arguments never make one path). Each word is normalized on its own, so a UNC value
     // (`-LiteralPath:\\server\share`, split off above) keeps its leading pair.
     const words = shellWords(input.command, tool === 'PowerShell');
-    // Within one argument a space is part of the name (`factory notes` is not `factory`).
-    const res = hs.map((h) => new RegExp(`${escapeRe(h)}(?=$|[/"'\`;|&()<>*?,])`));
+    // A word is one complete argument, quotes already removed: the spelling must end at a component
+    // boundary (`/`, the end, or a wildcard). A space or comma inside it is part of the name (`factory
+    // notes` and `QA Vault,old` are not the holdout); array elements are words of their own.
+    const res = hs.map((h) => new RegExp(`${escapeRe(h)}(?=$|[/*?])`));
     const spelled = (w) => res.some((re) => re.test(norm(w)));
     if (words.some((w) => spelled(w) || named(w))) return true;
   }

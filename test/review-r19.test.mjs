@@ -70,6 +70,7 @@ test('R19-2b: a POSIX path with repeated leading separators is a local path', { 
   const { vault, cwd } = layout();
   const read = (file_path) => guardDecision({ tool_name: 'Read', tool_input: { file_path } }, { holdout: [vault], cwd }).block;
   assert.equal(read(`//${vault}/scenarios.json`), true);
+  assert.equal(read(`/${vault}/scenarios.json`), true, 'exactly two leading separators');
   assert.equal(read(`///${vault.slice(1)}//scenarios.json`), true);
   assert.equal(read(`//${vault}-old/x`), false);
 });
