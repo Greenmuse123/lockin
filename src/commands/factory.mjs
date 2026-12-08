@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, kernelPath, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
+  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, nativeReal, sameOrUnder, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
 } from '../lib/core.mjs';
 import { DEFAULT_CONFIG, LANES, assertNoDrift, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
 import { appendEvent } from '../lib/ledger.mjs';
@@ -217,6 +217,19 @@ export async function init({ flags, io }) {
 
 // ---------- context ----------
 
+/** Whether the resolved input `target` is the skipped stage folder `dir` or inside it. */
+function skippedInput(dir, target) {
+  if (fs.existsSync(dir)) {
+    let probe = target;
+    while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
+    try { return sameOrUnder(nativeReal(dir), nativeReal(probe)); } catch { return false; }
+  }
+  if (fs.existsSync(target)) return false; // it exists, so it is not in a folder that does not
+  const fold = (t) => (process.platform === 'win32' ? t.toLowerCase() : t);
+  const back = path.relative(fold(dir), fold(path.resolve(target)));
+  return back === '' || (!back.startsWith('..') && !path.isAbsolute(back));
+}
+
 function collectInput(root, runDir, spec) {
   const optional = spec.endsWith('?');
   const raw = optional ? spec.slice(0, -1) : spec;
@@ -250,19 +263,21 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
   // A quick-lane run has no grill or spec: inputs from stages its lane skips are left out, and the title
   // stands in for them.
   const skipped = LANES[run.lane || 'full'];
-  if (skipped.length) parts.push({ rel: 'quick lane', text: `This is a quick-lane run (no ${skipped.join(', ')}). What it is for: "${run.meta.title}". slices.json holds its acceptance criteria.` });
+  // The title comes from the ledger's run_created event (hash-chained), never from run.json, which a link
+  // could point outside the repository.
+  const title = run.events[0] && run.events[0].type === 'run_created' ? run.events[0].title : '';
+  if (skipped.length) parts.push({ rel: 'quick lane', text: `This is a quick-lane run (no ${skipped.join(', ')}). What it is for: "${title}". slices.json holds its acceptance criteria.` });
+  const runRel = path.relative(root, run.dir).replace(/\\/g, '/');
   for (const spec of data.inputs || []) {
-    // Only this run's own artifacts of a skipped stage ({run}/02-spec/...); shared references stay.
-    // Compared as absolute paths from the same root, as collectInput resolves them, so `./{run}/02-spec`,
-    // `{run}/02-spec/` and an absolute spelling are the same input. Case is folded where the host
-    // file system ignores it (Windows).
-    const runRel = path.relative(root, run.dir).replace(/\\/g, '/');
-    const fold = (t) => (process.platform === 'win32' ? t.toLowerCase() : t);
+    // Only this run's own artifacts of a skipped stage ({run}/02-spec/...); shared references stay. The
+    // input is resolved as collectInput reads it (insideRoot), then compared with the skipped folder by file
+    // identity, so a link to it, a `..` spelling or another case of its name (on a case-insensitive
+    // Windows folder) is the same folder, and a case-distinct folder is not. A folder that does not exist
+    // (a fresh clone) is compared as text, case folded on Windows.
     const given = String(spec).replace(/\?$/, '').replace('{run}', runRel);
-    // A POSIX spelling with `..` goes where the kernel takes it (as insideRoot reads it): compare kernel paths.
-    const byKernel = process.platform !== 'win32' && given.split(/[\\/]/).includes('..');
-    const abs = fold(byKernel ? kernelPath(path.isAbsolute(given) ? given : `${root}/${given}`) : path.resolve(root, given));
-    if (skipped.some((id) => { const dirOf = fold(byKernel ? kernelPath(path.join(run.dir, id)) : path.resolve(run.dir, id)); return abs === dirOf || abs.startsWith(dirOf + path.sep); })) continue;
+    let target = null;
+    try { target = insideRoot(root, given); } catch { /* collectInput reports it */ }
+    if (target !== null && skipped.some((id) => skippedInput(path.join(run.dir, id), target))) continue;
     parts.push(...collectInput(root, run.dir, String(spec)));
   }
   if (sliceId) {

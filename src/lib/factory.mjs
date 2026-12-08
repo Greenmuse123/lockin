@@ -185,7 +185,7 @@ export function openRun(root, requested) {
   const events = assertChain(ledgerFile);
   const startProblem = ledgerStartProblem(events, id);
   if (startProblem) throw new LockinError(`run ${id}: ${startProblem}`, 'E_LEDGER', 'restore the ledger from git');
-  const meta = readJson(path.join(dir, 'run.json')) || { id };
+  const meta = readJson(insideRoot(root, path.join(FACTORY_DIR, 'runs', id, 'run.json'))) || { id }; // a link out is refused
   const passed = new Map();
   for (const e of events) {
     if (e.type === 'gate_pass') passed.set(e.stage, e);

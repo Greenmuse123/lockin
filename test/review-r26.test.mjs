@@ -70,7 +70,7 @@ test('R26-5: the verifier stops at its verdict; the orchestrator gates after dis
   assert.doesNotMatch(skill, /7\. Gate\. When it passes/);
   assert.match(skill, /Do not run the gate: lockin records your dispatch only after you return/);
   assert.doesNotMatch(skill, /the gate cannot pass from inside your session/); // not true with requireDispatchedVerifier off (R35-5)
-  assert.match(skill, /after `dispatch verifier` returns, runs `gate`/);
+  assert.match(skill, /after `dispatch verifier` returns, runs `node factory\/lockin\.mjs gate`/);
 });
 
 test('R26-6: the install hint says --staged verifies staged run evidence', () => {

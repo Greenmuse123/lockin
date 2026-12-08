@@ -67,11 +67,12 @@ export function requireRoot(start) {
 
 const escapesText = (base, p) => {
   const back = path.relative(base, p);
-  return back.startsWith('..') || path.isAbsolute(back);
+  // Only a whole `..` component leaves: `..notes.md` is an ordinary name inside.
+  return back === '..' || back.startsWith(`..${path.sep}`) || path.isAbsolute(back);
 };
 
 /** The kernel's canonical path (realpath.native); a name that is not UTF-8 cannot be compared as text. */
-function nativeReal(p, rel) {
+export function nativeReal(p, rel = p) {
   const b = fs.realpathSync.native(p, { encoding: 'buffer' });
   const s = b.toString();
   if (!Buffer.from(s).equals(b)) throw new LockinError(`path resolves through a name that is not valid UTF-8: ${rel}`, 'E_PATH');
@@ -80,13 +81,14 @@ function nativeReal(p, rel) {
 
 /**
  * Where the kernel takes `p`: the canonical path of its longest existing head, with the rest appended.
- * On POSIX `p` is used as spelled, so `..` after a link goes where open() goes.
+ * On POSIX `p` is used as spelled, so `..` after a link goes where open() goes. Null when a `..` follows a
+ * component that is missing or not a folder: the kernel fails that lookup, so nothing is there to read.
  */
 export function kernelPath(p, rel = p) {
   const tail = [];
   let head = p;
   for (;;) {
-    if (fs.existsSync(head)) return path.join(nativeReal(head, rel), ...tail.reverse());
+    if (fs.existsSync(head)) return tail.includes('..') ? null : path.join(nativeReal(head, rel), ...tail.reverse());
     const up = path.dirname(head);
     if (up === head) return path.join(head, ...tail.reverse());
     tail.push(path.basename(head));
@@ -95,7 +97,7 @@ export function kernelPath(p, rel = p) {
 }
 
 /** True when `dir` is `ancestor` or under it, by file identity (case-distinct folders on Windows differ). */
-function sameOrUnder(ancestor, dir) {
+export function sameOrUnder(ancestor, dir) {
   if (escapesText(ancestor, dir)) return false;
   const id = (p) => { const s = fs.statSync(p, { bigint: true }); return `${s.dev}:${s.ino}`; };
   const want = id(ancestor);
@@ -112,8 +114,15 @@ function sameOrUnder(ancestor, dir) {
  */
 export function insideRoot(root, rel) {
   const posixDots = process.platform !== 'win32' && String(rel).split(/[\\/]/).includes('..');
-  const abs = posixDots ? kernelPath(path.isAbsolute(rel) ? rel : `${root}/${rel}`, rel) : path.resolve(root, rel);
+  const spelled = path.isAbsolute(rel) ? rel : `${root}/${rel}`;
+  const abs = posixDots ? kernelPath(spelled, rel) : path.resolve(root, rel);
   const realRoot = nativeReal(root, rel);
+  if (abs === null) {
+    // The kernel cannot resolve it (missing or non-folder before `..`): return the spelling as written, which
+    // open() and exists() fail on too, so a required input is reported missing and an optional one omitted.
+    if (escapesText(root, path.resolve(root, rel))) throw new LockinError(`path escapes the repo root: ${rel}`, 'E_PATH');
+    return spelled;
+  }
   if (escapesText(posixDots ? realRoot : root, abs)) throw new LockinError(`path escapes the repo root: ${rel}`, 'E_PATH');
   // Symlinks must not lead outside the repo either (their content could end up in a model prompt).
   // Check the nearest existing ancestor, so a not-yet-created file under a linked folder is caught too.
