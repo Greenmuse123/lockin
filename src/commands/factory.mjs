@@ -244,7 +244,8 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
   const skipped = LANES[run.lane || 'full'];
   if (skipped.length) parts.push({ rel: 'quick lane', text: `This is a quick-lane run (no ${skipped.join(', ')}). What it is for: "${run.meta.title}". slices.json holds its acceptance criteria.` });
   for (const spec of data.inputs || []) {
-    if (skipped.some((id) => String(spec).includes(`/${id}/`))) continue;
+    // Only this run's own artifacts of a skipped stage ({run}/02-spec/...); shared references stay.
+    if (skipped.some((id) => String(spec).startsWith(`{run}/${id}/`))) continue;
     parts.push(...collectInput(root, run.dir, String(spec)));
   }
   if (sliceId) {
@@ -419,7 +420,18 @@ export function runsLockinCheck(text) {
     const l = lines[i];
     const t = l.trim();
     if (!t || t.startsWith('#')) continue;
-    if (/^set\s+-[a-z]*e/.test(t)) { setE = true; continue; }
+    if (/^set(\s|$)/.test(t)) {
+      // Follow errexit through every `set` line (`set -e`, `set +e`, `set -o errexit`, `set +o errexit`).
+      // A `set` line with anything but plain options can't be read reliably: unverified.
+      const tok = t.split(/\s+/).slice(1);
+      if (tok.some((x) => !/^([-+][a-zA-Z]+|[a-z]+|--)$/.test(x))) return false;
+      for (let k = 0; k < tok.length; k++) {
+        const x = tok[k];
+        if ((x === '-o' || x === '+o') && tok[k + 1]) { if (tok[k + 1] === 'errexit') setE = x === '-o'; k++; } else if (/^-[a-zA-Z]*e/.test(x)) setE = true;
+        else if (/^\+[a-zA-Z]*e/.test(x)) setE = false;
+      }
+      continue;
+    }
     const m = t.match(/^(exec\s+)?node\s+["']?(?:\.\/)?factory\/lockin\.mjs["']?\s+check(?:\s+--staged)?(\s*\|\|\s*exit\s+([1-9]\d*))?\s*$/);
     if (m) {
       if (t !== l) return false;
@@ -458,7 +470,9 @@ function hasHook(settings, event, hook, matcher) {
 // Exec form (command + args, no shell): shell-form hooks are unreliable on Windows.
 export const GUARD_HOOK = { type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/factory/lockin.mjs', 'guard'], onFailure: 'block' };
 export const BRIEF_HOOK = { type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/factory/lockin.mjs', 'status', '--brief'] };
-export const GUARD_MATCHER = 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit';
+// Read tools are matched too, so the hidden-scenario folder can't simply be opened; the protected-path
+// rules below still judge only tools that write.
+export const GUARD_MATCHER = 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob';
 
 export async function hooks({ args, flags, io }) {
   if (args[0] !== 'install') throw new LockinError('usage: lockin hooks install [--git] [--claude]', 'E_USAGE');
@@ -570,7 +584,7 @@ export function guardDecision(payload, { hooksDir = null, holdout = null } = {})
     for (const [re, why] of writeRules) if (re.test(norm)) return { block: true, why };
   }
   const p = input.file_path || input.notebook_path || input.path;
-  if (typeof p === 'string') {
+  if (typeof p === 'string' && payload && /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(payload.tool_name)) {
     // Case-insensitive: Windows and macOS file systems usually are.
     const norm = p.replace(/\\/g, '/').toLowerCase();
     for (const [re, why] of pathRules) if (re.test(norm)) return { block: true, why };

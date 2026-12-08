@@ -158,7 +158,7 @@ test('R3-11: only the complete npm shim is unwrapped, and its own node.exe is ho
 test('R3-12: a guard hook with extra keys (async) is not "installed" and is repaired', async () => {
   const dir = await repo();
   write(dir, '.claude/settings.json', JSON.stringify({
-    hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ ...GUARD_HOOK, async: true }] }] },
+    hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob', hooks: [{ ...GUARD_HOOK, async: true }] }] },
   }));
   assert.match((await cli(dir, ['doctor'])).out, /WARN\s+Claude Code guard hook/);
   assert.equal((await cli(dir, ['hooks', 'install', '--claude'])).code, 0);

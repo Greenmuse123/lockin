@@ -238,7 +238,7 @@ test('hooks install writes exec-form hooks that block on failure', async () => {
   assert.equal((await cli(dir, ['hooks', 'install', '--claude'])).code, 0);
   const s = JSON.parse(read(dir, '.claude/settings.json'));
   const pre = s.hooks.PreToolUse[0];
-  assert.equal(pre.matcher, 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit');
+  assert.equal(pre.matcher, 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob');
   assert.equal(pre.hooks[0].command, 'node');
   assert.deepEqual(pre.hooks[0].args, ['${CLAUDE_PROJECT_DIR}/factory/lockin.mjs', 'guard']);
   assert.equal(pre.hooks[0].onFailure, 'block');

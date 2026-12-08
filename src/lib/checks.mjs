@@ -13,7 +13,7 @@ export const STUB_MARKER = 'LOCKIN_STUB';
  * `check --staged` reads at most `batchBytes` of blobs from git per call (a larger blob is streamed to
  * disk instead); `reads` records each call's byte count (0 for a streamed blob), for tests.
  */
-export const _staged = { batchBytes: 64 * 1024 * 1024, reads: [] };
+export const _staged = { batchBytes: 64 * 1024 * 1024, reads: [], fetched: [] };
 const LISTING_MAX = 1024 * 1024 * 1024; // git's path listings, not file contents
 
 /** Run files the staged checks read: factory/runs/CURRENT and, per run, its ledger, run.json, stage artifacts and proof manifests. */
@@ -160,7 +160,14 @@ export function stagedCheck() {
       const problemsBefore = staged.filter((s) => s.mode === '120000').map((s) => `${s.path} is staged as a symlink; run evidence must be regular files`);
       // Only what the checks read is fetched (ledgers, run.json, CURRENT, stage artifacts, proof
       // manifests); dispatch transcripts, however large, are never read.
+      // Every run folder in the index exists in the snapshot, even one whose only staged file is a
+      // transcript: a fresh checkout has that folder too, and must find its ledger.
+      for (const s of staged) {
+        const m = s.path.match(/^factory\/runs\/([^/]+)\//);
+        if (m) fs.mkdirSync(path.join(snap, 'factory', 'runs', m[1]), { recursive: true });
+      }
       staged = staged.filter((s) => s.mode !== '120000' && isEvidence(s.path));
+      _staged.fetched.push(...staged.map((s) => s.path));
       try {
         // Sizes first (small output), then the blobs in batches of bounded size, so accumulated
         // evidence never outgrows one read.

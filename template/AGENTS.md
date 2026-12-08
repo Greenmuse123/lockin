@@ -5,7 +5,7 @@ This repo builds software through a seven-stage factory in `factory/`. Every sta
 ## Iron rules
 1. **Find your place first.** Run `node factory/lockin.mjs status`. Work only on the current stage of the current run.
 2. **Load only what the stage lists.** Use `node factory/lockin.mjs context`, not the whole repo.
-3. **No code before the grill passes.** Questions get answered before anything gets built.
+3. **No code before the plan passes.** Questions get answered before anything gets built: the grill (and spec) on a full run, the 03-slice gate on a quick run (`status` says which lane).
 4. **Tests first, one slice at a time.** Record RED (`verify --slice <id>` fails) before GREEN.
 5. **Prove it on the real artifact.** "It compiles" and "I checked" are not evidence. `prove` is.
 6. **Never grade your own work.** The verifier is a different model from the builder.

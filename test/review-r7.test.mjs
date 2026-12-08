@@ -53,11 +53,13 @@ test('R7-2: a legacy builder logged after 04 passed is still a builder, through 
   // An old dispatcher wrote its transcript into 04-build when it started, and logged the record (with no
   // stage) only when the model exited, after it had already passed gate 04.
   write(dir, `${rd}/04-build/dispatch-01-builder.log`, 'built it\n');
+  appendEvent(ledger, { run: path.basename(rd), type: 'dispatch', role: 'builder', model: 'acme/alpha', code: 0, stage: '04-build' });
   appendEvent(ledger, { run: path.basename(rd), type: 'dispatch', role: 'builder', model: 'acme/legacy', code: 0, transcript: 'dispatch-01-builder.log' });
   const hash = (await cli(dir, ['prove'])).out.match(/proof ([0-9a-f]{64})/)[1];
   write(dir, `${rd}/05-prove/proof.md`, '# Proof\n- looked\n');
-  write(dir, `${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'acme/legacy', verifier_model: 'acme/legacy' }));
-  assert.match((await cli(dir, ['gate'])).err, /independence: verifier model "acme\/legacy" equals builder/);
+  // The declared builder is the other one; only the late legacy record makes acme/legacy a builder.
+  write(dir, `${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'acme/alpha', verifier_model: 'acme/legacy' }));
+  assert.match((await cli(dir, ['gate'])).err, /independence: verifier "acme\/legacy" also built this run/);
   write(dir, `${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'acme/legacy', verifier_model: 'acme/beta' }));
   assert.equal((await cli(dir, ['gate'])).code, 3, 'the legacy builder is accepted as the builder');
 });

@@ -9,7 +9,7 @@ import {
 } from '../lib/gates.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
 import { checkFiles } from '../lib/checks.mjs';
-import { committedHoldout, loadHoldout, scenarioArgv } from '../lib/holdout.mjs';
+import { committedHoldout, holdoutHashNow, holdoutMessage, loadHoldout, scenarioArgv } from '../lib/holdout.mjs';
 
 const CLI = 'node factory/lockin.mjs';
 
@@ -144,7 +144,7 @@ export async function gate({ flags, io }) {
   const { root, cfg, run } = setup(flags, io);
   if (!run.stage) { io.out(`run ${run.id} is done`); return 0; }
   const stage = run.stage;
-  const result = await validateStage(root, cfg, run, { env: io.env });
+  const result = await validateStage(root, cfg, run, { env: io.env, isTTY: io.isTTY });
   if (!result.ok) {
     run.log({ type: 'gate_fail', stage: stage.id, failures: result.failures.length });
     io.err(`gate ${stage.id}: FAIL (${result.failures.length})`);
@@ -176,7 +176,7 @@ export async function approve({ flags, io }) {
   const { root, cfg, run } = setup(flags, io);
   const stage = run.stage;
   if (!stage || !stage.human) throw new LockinError(`stage ${run.stageId} has no human approval step`, 'E_STAGE');
-  const result = await validateStage(root, cfg, run, { env: io.env });
+  const result = await validateStage(root, cfg, run, { env: io.env, isTTY: io.isTTY });
   if (!result.ok) throw new LockinError(`gate ${stage.id} does not pass yet; nothing to approve`, 'E_GATE', `${CLI} gate`);
   let mode;
   if (io.isTTY) {
@@ -248,24 +248,38 @@ export async function prove({ flags, io }) {
   // nothing about them reaches whoever reads this output.
   let holdout = null;
   const hidden = committedHoldout(run);
+  if (!hidden && cfg.holdout) {
+    ok = false;
+    io.err('hidden scenarios: config "holdout" is on, but this run committed none at 03-slice; rewind 03-slice so the gate commits to them');
+  }
   if (hidden) {
     const h = loadHoldout(root, io.env);
     if (h.error) {
       ok = false;
-      io.err(`hidden scenarios: ${h.error}`);
+      io.err(`hidden scenarios: ${holdoutMessage(h, io.isTTY)}`);
     } else if (h.hash !== hidden.hash) {
       ok = false;
       io.err('hidden scenarios changed after the 03-slice gate committed to them; restore them, or rewind 03-slice to commit to the new set');
     } else {
-      // Only counts are printed or logged: scenario names would hint at what they test.
+      // Only counts are printed or logged: scenario names, commands and output would hint at what they test.
       let failed = 0;
       for (const sc of h.scenarios) {
-        const r = await runSliceVerify(root, cfg, { verify: sc.verify.map((argv) => scenarioArgv(argv, h.dir)) });
-        if (!r.ok) failed++;
+        try {
+          const r = await runSliceVerify(root, cfg, { verify: sc.verify.map((argv) => scenarioArgv(argv, h.dir)) });
+          if (!r.ok) failed++;
+        } catch {
+          failed++; // could not even start (a missing program): a failure, and its message would name paths
+        }
+      }
+      // A scenario could rewrite another's fixture: the folder must still be what 03-slice committed to.
+      const after = holdoutHashNow(h.dir);
+      if (after.error || after.hash !== hidden.hash) {
+        ok = false;
+        io.err('hidden scenarios: the holdout folder changed while its scenarios ran; this proof does not count');
       }
       if (failed) ok = false;
       io.out(`hidden scenarios: ${h.scenarios.length - failed}/${h.scenarios.length} pass${failed ? ' (the human runs them from LOCKIN_HOLDOUT to see which, and turns that into REWORK feedback)' : ''}`);
-      holdout = { hash: h.hash, passed: h.scenarios.length - failed, failed };
+      holdout = { hash: after.error || after.hash !== hidden.hash ? null : h.hash, passed: h.scenarios.length - failed, failed };
     }
   }
   const fp = treeFingerprint(root, cfg.fingerprintExclude, { gitIds });

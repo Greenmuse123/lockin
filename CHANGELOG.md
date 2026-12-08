@@ -34,10 +34,14 @@ First public release.
 - Builders are every model dispatched while 04-build was open, across rewinds; legacy records get the stage that was open when they were logged.
 - A ledger lock is never broken automatically; a lock left by a crash is named so a person can remove it.
 - `check --staged` reads the index in bounded batches, refuses staged symlinks as evidence, and (like CI) fails when `CURRENT` names a run that is not there. Gates refuse artifacts that are symlinks.
-- `artifacts-intact` follows the 05 pass in effect, and names the recovery for a passed proof that predates sealed manifests.
+- `artifacts-intact` follows the 05 pass in effect. For a passed proof that predates sealed manifests, `status` and gate 06 name the recovery (rewind 05-prove, or ship with a pull request URL).
 - A pre-commit hook that runs the check only conditionally is reported as unverified and left as is.
 - Quick lane: `new --quick` runs 03-slice through 06-ship for small changes (no grill, spec or retro); the lane is fixed in the run's first ledger event.
 - Hidden scenarios: with `"holdout": true`, acceptance checks kept outside the repo (`LOCKIN_HOLDOUT`) are committed by hash at 03-slice, run by `prove` (counts only), and required at 05. `LOCKIN_*` never reaches models or verify commands; the guard blocks tool calls that name them.
+- Line endings follow git's attribute rules exactly: an unset `eol` keeps CRLF, and only a staged blob that git itself would keep as CRLF suppresses the LF id. Files are classified before they are read, and the LF id is hashed in constant memory.
+- Hidden scenarios are hashed by exact bytes, links in their folder are refused, the folder is compared to the repo as canonical paths, and it is hashed again after the scenarios run. A scenario that can't start is a recorded failure. Holdout errors name no path or scenario unless a human is at the terminal. With `holdout` on, a run whose 03 gate committed none can't prove or pass 05.
+- The guard hook also sees Read, Grep and Glob (protected-path rules still apply only to writes). `LOCKIN_*` is removed in any letter case.
+- A hook that turns errexit back off (`set +e`, `set +o errexit`) is unverified. `check --staged` keeps every staged run folder in its snapshot. Gates refuse a linked folder anywhere from the repo root down. Quick-lane rules and context skip only the run's own skipped-stage artifacts.
 - CRLF content matches an LF commit only if git would convert it now: not when the blob already staged for the path has CR. LF blob ids are hashed straight from the buffer (any file size).
 - Legacy builder records are placed by where their transcript was written; one that can't be placed counts as a build.
 - A hook counts as running the check only if a failure stops the commit and nothing before it can exit successfully.

@@ -114,10 +114,10 @@ export LOCKIN_HOLDOUT=~/holdout/my-app      # a folder with scenarios.json (and 
 
 `scenarios.json` has the same shape as slices: `{ "scenarios": [ { "id": "rejects-expired-links", "verify": [["node", "{holdout}/expired.mjs"]] } ] }`. Commands run from the repo root; `{holdout}` is the folder's path.
 
-- The 03-slice gate **commits to a hash of the whole folder** before any code exists, and never prints the commands.
-- `prove` runs them against the candidate and reports **only a count** (`hidden scenarios: 2/3 pass`), in its output and in the ledger. Change a scenario after the commitment and the proof fails.
-- The 05 gate refuses a proof that didn't run them.
-- `LOCKIN_*` variables are removed from every dispatched model's and every verify command's environment, and the Claude Code guard refuses tool calls that name the folder or the variable.
+- The 03-slice gate **commits to a hash of the exact bytes of the whole folder** before any code exists, and never prints the commands. Links in the folder are refused, and so is a folder that resolves (through links or junctions) into the repository.
+- `prove` runs them against the candidate and reports **only a count** (`hidden scenarios: 2/3 pass`), in its output and in the ledger. Change a scenario after the commitment, or let one rewrite the folder while they run, and the proof fails. A scenario that can't even start counts as failed.
+- The 05 gate refuses a proof that didn't run them, and, while `holdout` is on, a run whose 03 gate committed none (rewind 03-slice).
+- `LOCKIN_*` variables are removed from every dispatched model's and every verify command's environment, and the Claude Code guard (which also sees Read, Grep and Glob) refuses tool calls that name the folder or the variable. The guard knows the folder only where `LOCKIN_HOLDOUT` is set: in a dispatched session the variable is removed, so the guard there blocks the variable's name but not the path, and the model was never told the path.
 
 When a hidden scenario fails, you run it yourself to see which one, and turn that into REWORK feedback in your own words.
 
@@ -159,7 +159,7 @@ lockin's whole point is not overclaiming, so here is the line:
 | The verdict is the verifier's, not the builder's | **Enforced** (that the dispatched process said it) | the decision is parsed from the verifier dispatch transcript and recorded in the ledger; `verdict.json` must match it |
 | Builder and verifier are different models | **Advisory** | compares declared and dispatched model names; a backend can't attest which model really answered |
 | Agents can't approve, bypass hooks, or edit evidence | **Best-effort in Claude Code; advisory elsewhere** | the PreToolUse guard (Bash, PowerShell, and file tools; exec form, blocks on failure, needs Claude Code 2.1.295+) catches the common routes: `approve`, `--no-verify`, `-n`, `core.hooksPath`, force-push, and writes to ledgers, config, the vendored tool, its launcher `factory/lockin.mjs`, hook settings, and git hooks (including the folder `core.hooksPath` points to, inside the repo or not). `doctor` flags an edited guard entry (any changed or extra key) and `hooks install` repairs it. It pattern-matches commands, so a determined agent can find a way around it. Approve also needs a TTY. A hook is not an OS sandbox |
-| The builder never sees hidden scenarios | **Best-effort** | they live outside the repo; the commitment hash is in the ledger; only counts are printed or logged; `LOCKIN_*` is stripped from models and verify commands; the guard blocks tool calls naming the folder or `LOCKIN_HOLDOUT`. An in-session agent with unrestricted shell access could still find them |
+| The builder never sees hidden scenarios | **Best-effort** | they live outside the repo; the commitment hash is in the ledger; only counts are printed or logged; `LOCKIN_*` is stripped from models and verify commands; the guard blocks tool calls naming the folder (where it knows it) or `LOCKIN_HOLDOUT`. An in-session agent with unrestricted shell access could still find them |
 | Artifacts are *correct* | **Not claimed** | gates check form and evidence; the grill and prove approvals are where humans judge truth |
 | Context budgets | **Enforced** (bytes) | `context` fails over `budgets.contextBytes`; token counts shown are estimates (chars/4) |
 

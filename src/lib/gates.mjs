@@ -7,7 +7,7 @@ import { builderDispatches, bundleHash, lastBuilderDispatch, normalizeModel, rec
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
 import { checkFiles, loadCheck, runAllChecks, selfTest } from './checks.mjs';
-import { committedHoldout, loadHoldout } from './holdout.mjs';
+import { committedHoldout, holdoutMessage, loadHoldout, withoutLockinVars } from './holdout.mjs';
 
 // ---------- shared helpers ----------
 
@@ -127,8 +127,8 @@ export async function runSliceVerify(root, cfg, slice) {
   const results = [];
   // Verify commands run as top-level processes, even when lockin itself runs under a test runner, and
   // never see lockin's own settings (LOCKIN_HOLDOUT names the hidden scenarios).
-  const env = {};
-  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('LOCKIN_') && k !== 'NODE_TEST_CONTEXT') env[k] = v;
+  const env = withoutLockinVars(process.env);
+  delete env.NODE_TEST_CONTEXT;
   for (const argv of slice.verify) {
     const r = await runArgv(argv, { cwd: root, timeoutSec: cfg.verifyTimeoutSec, env });
     results.push({ argv, code: r.code, timedOut: r.timedOut, stdout: r.stdout, stderr: r.stderr });
@@ -209,7 +209,7 @@ const VALIDATORS = {
     if (cfg.holdout) {
       // Commit to the hidden scenarios now, before any code exists. Their commands are never printed.
       const h = loadHoldout(root, ctx.env);
-      if (h.error) return fail(h.error);
+      if (h.error) return fail(holdoutMessage(h, ctx.isTTY));
       info.holdoutHash = h.hash;
       info.holdoutCount = h.scenarios.length;
     }
@@ -241,6 +241,7 @@ const VALIDATORS = {
     if (!proof) return fail('no proof recorded since this stage opened (lockin prove)');
     if (!proof.ok) fail('latest proof failed; fix and re-run lockin prove');
     const hidden = committedHoldout(run);
+    if (!hidden && cfg.holdout) fail('config "holdout" is on, but this run committed no hidden scenarios at 03-slice; rewind 03-slice so the gate commits to them, then build and prove again');
     if (hidden && (!proof.holdout || proof.holdout.hash !== hidden.hash)) fail('the latest proof did not run the hidden scenarios committed at 03-slice (set LOCKIN_HOLDOUT to their folder and prove again)');
     const now = treeFingerprint(root, cfg.fingerprintExclude);
     if (now.hash !== proof.fingerprint) fail('the working tree changed after the latest proof; re-run lockin prove');
@@ -352,19 +353,23 @@ const VALIDATORS = {
 };
 
 /** Validate the run's current stage. Returns { ok, failures, info }. */
-export async function validateStage(root, cfg, run, { env = process.env } = {}) {
+export async function validateStage(root, cfg, run, { env = process.env, isTTY = false } = {}) {
   const failures = [];
   const info = {};
   if (!run.stage) return { ok: false, failures: ['run is already done'], info };
-  const ctx = { root, cfg, run, env, info, failures, fail: (m) => failures.push(m) };
+  const ctx = { root, cfg, run, env, isTTY, info, failures, fail: (m) => failures.push(m) };
   // Evidence must be real files in real folders: a symlink (to the file, or to its stage folder) would be
   // read through its target here but stored as a path name in git. Nothing else is judged until fixed.
   for (const name of run.stage.artifacts) {
-    for (const p of [run.dir, path.join(run.dir, run.stage.id), artifactPath(run, run.stage.id, name)]) {
+    // Every folder from the repo root down (factory, factory/runs, the run, the stage), then the file.
+    const leaf = artifactPath(run, run.stage.id, name);
+    const parts = path.relative(root, leaf).split(path.sep);
+    const chain = parts.map((_, i) => path.join(root, ...parts.slice(0, i + 1)));
+    for (const p of chain) {
       let st = null;
       try { st = fs.lstatSync(p); } catch { /* missing: the validator says so */ }
       if (st && st.isSymbolicLink()) {
-        failures.push(`${path.relative(run.dir, p).replace(/\\/g, '/') || 'the run folder'} is a symlink; run evidence must be regular files in real folders (copy the content in)`);
+        failures.push(`${path.relative(root, p).replace(/\\/g, '/')} is a symlink; run evidence must be regular files in real folders (copy the content in)`);
         break;
       }
       if (st && p.endsWith(name) && !st.isFile()) failures.push(`${run.stage.id}/${name} must be a regular file`);

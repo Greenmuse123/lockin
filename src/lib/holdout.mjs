@@ -2,9 +2,9 @@
 //
 // A human writes them OUTSIDE the repository and points LOCKIN_HOLDOUT at their folder. The 03-slice gate
 // commits to their hash before any code is written; `prove` runs them against the candidate and reports
-// only pass or fail per scenario. The builder can't tune the code to them, because it never reads them:
-// they are not in the repo, not in any context lockin builds, and LOCKIN_* variables are removed from the
-// environment of every dispatched model and every verify command.
+// only how many passed. The builder can't tune the code to them, because it never reads them: they are not
+// in the repo, not in any context lockin builds, and LOCKIN_* variables are removed from the environment
+// of every dispatched model and every verify command.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,74 +13,120 @@ import { sha256 } from './core.mjs';
 export const HOLDOUT_ENV = 'LOCKIN_HOLDOUT';
 export const HOLDOUT_FILE = 'scenarios.json';
 
+/** True for lockin's own variables, in any letter case (Windows environment names ignore case). */
+export const isLockinVar = (name) => /^lockin_/i.test(name);
+
+/** A copy of env without lockin's own variables. */
+export function withoutLockinVars(env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) if (!isLockinVar(k)) out[k] = v;
+  return out;
+}
+
 /** The holdout folder from the environment, or null. `~` is the home folder. */
 export function holdoutDir(env) {
-  const raw = env && env[HOLDOUT_ENV];
+  if (!env) return null;
+  const key = Object.keys(env).find((k) => k.toUpperCase() === HOLDOUT_ENV);
+  const raw = key ? env[key] : null;
   if (!raw || !raw.trim()) return null;
   const v = raw.trim();
   return path.resolve(v === '~' || v.startsWith('~/') || v.startsWith('~\\') ? path.join(os.homedir(), v.slice(1)) : v);
 }
 
-function inside(root, p) {
-  const rel = path.relative(path.resolve(root), p);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+const real = (p) => {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return null;
+  }
+};
+
+/** Whether `child` is `parent` or under it, comparing whole path components of canonical paths. */
+export function within(parent, child) {
+  const rel = path.relative(parent, child);
+  return rel === '' || !(rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel));
 }
 
 /**
- * Load and validate the scenarios. Returns { dir, file, hash, scenarios } or { error }.
- * The hash ignores CRLF vs LF, like artifact hashes.
+ * Load and validate the scenarios. Returns { dir, file, hash, scenarios } or { error, detail }.
+ * `error` names no path, scenario or file content (an agent may be reading); `detail` does, for a human.
  */
 export function loadHoldout(root, env) {
   const dir = holdoutDir(env);
   if (!dir) return { error: `config "holdout" is on, but ${HOLDOUT_ENV} is not set: point it at a folder outside this repo holding ${HOLDOUT_FILE}` };
-  if (inside(root, dir)) return { error: `${HOLDOUT_ENV} (${dir}) is inside the repository, where the builder can read it; keep hidden scenarios outside the repo` };
-  const file = path.join(dir, HOLDOUT_FILE);
+  const realDir = real(dir);
+  if (!realDir) return { error: `the ${HOLDOUT_ENV} folder does not exist`, detail: dir };
+  // Canonical paths: a link or junction can't smuggle the folder into the repo, nor the repo into it.
+  const realRoot = real(root) || path.resolve(root);
+  if (within(realRoot, realDir)) return { error: `${HOLDOUT_ENV} is inside the repository, where the builder can read it; keep hidden scenarios outside the repo`, detail: realDir };
+  if (within(realDir, realRoot)) return { error: `${HOLDOUT_ENV} contains the repository; point it at a folder of its own`, detail: realDir };
+  const hashed = folderHash(realDir);
+  if (hashed.error) return hashed;
+  const file = path.join(realDir, HOLDOUT_FILE);
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf8');
   } catch {
-    return { error: `hidden scenarios not found: ${file}` };
+    return { error: `${HOLDOUT_FILE} not found in the ${HOLDOUT_ENV} folder`, detail: file };
   }
   let data;
   try {
     data = JSON.parse(raw);
   } catch (e) {
-    return { error: `${file} is not JSON: ${e.message}` };
+    return { error: `${HOLDOUT_FILE} is not valid JSON`, detail: `${file}: ${e.message}` };
   }
   const list = data && Array.isArray(data.scenarios) ? data.scenarios : null;
-  if (!list || !list.length) return { error: `${file} must be { "scenarios": [ { "id", "title", "verify": [["cmd", "arg"]] } ] } with at least one scenario` };
+  const shape = `${HOLDOUT_FILE} must be { "scenarios": [ { "id", "title", "verify": [["cmd", "arg"]] } ] } with at least one scenario`;
+  if (!list || !list.length) return { error: shape };
   const problems = [];
   const ids = new Set();
   list.forEach((s, i) => {
     const at = `scenario[${i}]`;
     if (!s || typeof s !== 'object') { problems.push(`${at} must be an object`); return; }
     if (typeof s.id !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(s.id)) problems.push(`${at}.id must be kebab-case`);
-    else if (ids.has(s.id)) problems.push(`duplicate scenario id "${s.id}"`);
+    else if (ids.has(s.id)) problems.push(`${at}.id is a duplicate`);
     else ids.add(s.id);
     if (!Array.isArray(s.verify) || !s.verify.length || s.verify.some((a) => !Array.isArray(a) || !a.length || a.some((x) => typeof x !== 'string'))) {
       problems.push(`${at} needs verify: a list of argv arrays like [["node","--test","hidden.test.mjs"]]`);
     }
   });
-  if (problems.length) return { error: `${file}: ${problems.join('; ')}` };
-  return { dir, file, hash: folderHash(dir), scenarios: list };
+  if (problems.length) return { error: `${HOLDOUT_FILE} is invalid (${problems.length} problem${problems.length > 1 ? 's' : ''})`, detail: problems.join('; ') };
+  return { dir: realDir, file, hash: hashed.hash, scenarios: list };
+}
+
+/** The hash of the holdout folder as it is now, or { error }. */
+export function holdoutHashNow(dir) {
+  return folderHash(dir);
 }
 
 /**
- * One hash over every file in the holdout folder (the scenarios and the scripts they run), so neither
- * can change after the commitment. Line endings are normalized, like artifact hashes.
+ * One hash over the exact bytes of every file in the holdout folder (the scenarios and the scripts and
+ * fixtures they use), so none of them can change after the commitment. A link would let its target change
+ * without changing the hash, so links are refused.
  */
 function folderHash(dir) {
   const parts = [];
+  let bad = null;
   const walk = (rel) => {
     for (const ent of fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const r = rel ? `${rel}/${ent.name}` : ent.name;
       if (ent.isDirectory()) walk(r);
-      else if (ent.isFile()) parts.push(`${r}\0${sha256(fs.readFileSync(path.join(dir, r)).toString('latin1').replace(/\r\n/g, '\n'))}`);
-      else parts.push(`${r}\0other`);
+      else if (ent.isFile()) parts.push(`${r}\0${sha256(fs.readFileSync(path.join(dir, r)))}`);
+      else if (!bad) bad = r;
     }
   };
-  walk('');
-  return sha256(parts.join('\n'));
+  try {
+    walk('');
+  } catch (e) {
+    return { error: `the ${HOLDOUT_ENV} folder can't be read`, detail: e.message };
+  }
+  if (bad) return { error: `the ${HOLDOUT_ENV} folder holds a link or special file; copy the real content in, so the commitment covers it`, detail: bad };
+  return { hash: sha256(parts.join('\n')) };
+}
+
+/** A holdout error for output: the detail only when a human is at the terminal. */
+export function holdoutMessage(h, isTTY) {
+  return isTTY && h.detail ? `${h.error} (${h.detail})` : h.error;
 }
 
 /** The holdout commitment of the 03-slice pass in effect, or null when the run has none. */

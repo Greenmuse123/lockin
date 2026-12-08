@@ -4,6 +4,7 @@ import path from 'node:path';
 import { LockinError, requireRoot, sha256 } from '../lib/core.mjs';
 import { assertNoDrift, builderDispatches, loadConfig, normalizeModel, openRun } from '../lib/factory.mjs';
 import { runArgv } from '../lib/exec.mjs';
+import { withoutLockinVars } from '../lib/holdout.mjs';
 import { buildContext } from './factory.mjs';
 
 const PREAMBLE = {
@@ -91,7 +92,5 @@ export function parseVerdict(text) {
 
 /** Forward the environment (harness auth needs it) minus lockin's approval escape hatches. */
 export function scrubEnv(env) {
-  const out = {};
-  for (const [k, v] of Object.entries(env)) if (!k.startsWith('LOCKIN_')) out[k] = v;
-  return out;
+  return withoutLockinVars(env);
 }

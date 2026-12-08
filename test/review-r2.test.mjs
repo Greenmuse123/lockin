@@ -288,7 +288,7 @@ test('R2-15: an edited guard hook is reported and repaired by reinstall', async 
   const s = JSON.parse(read(dir, '.claude/settings.json'));
   const lockinHooks = s.hooks.PreToolUse.flatMap((e) => e.hooks.filter((h) => h.command === 'node').map((h) => ({ matcher: e.matcher, ...h })));
   assert.equal(lockinHooks.length, 1);
-  assert.equal(lockinHooks[0].matcher, 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit');
+  assert.equal(lockinHooks[0].matcher, 'Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob');
   assert.equal(lockinHooks[0].onFailure, 'block');
   assert.ok(s.hooks.PreToolUse.some((e) => e.hooks.some((h) => h.command === 'echo')), 'the user hook survives');
   assert.match((await cli(dir, ['doctor'])).out, /OK\s+Claude Code guard hook/);

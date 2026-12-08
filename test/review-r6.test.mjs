@@ -181,11 +181,22 @@ test('R6-7: the manifest requirement follows the 05 pass in effect', async () =>
   appendEvent(ledger, { run: id, type: 'rewind', to: '05-prove' });
   appendEvent(ledger, { run: id, type: 'proof', ok: true, fingerprint: 'x', manifest: 'proofs/not-yet.json', manifestHash: 'x' });
   assert.doesNotMatch((await cli(dir, ['check'])).out, /not-yet\.json/);
-  // A legacy proof (no manifest) is not a check failure (a PR URL may still ship it); status and 06 say what to do.
-  appendEvent(ledger, { run: id, type: 'proof', ok: true, fingerprint: 'x' });
+  // A legacy proof (no manifest) of this very tree is not a check failure: a PR URL still ships it, and
+  // a commit SHA gets the recovery message from gate 06.
+  appendEvent(ledger, { run: id, type: 'proof', ok: true, fingerprint: proof.fingerprint });
   appendEvent(ledger, { run: id, type: 'gate_pass', stage: '05-prove' });
   assert.equal((await cli(dir, ['check'])).code, 0);
   assert.match((await cli(dir, ['status'])).out, /predates sealed manifests.*rewind 05-prove/);
+  write(dir, `${rd}/06-ship/ship.md`, '# Ship\nPR https://github.com/acme/greet/pull/7\n');
+  const pr = await cli(dir, ['gate']);
+  assert.equal(pr.code, 0, pr.err);
+  assert.equal((await cli(dir, ['rewind', '06-ship'])).code, 0);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'greet');
+  write(dir, `${rd}/06-ship/ship.md`, `# Ship\nCommit ${git(dir, 'rev-parse', 'HEAD')}\n`);
+  const bySha = await cli(dir, ['gate']);
+  assert.equal(bySha.code, 1);
+  assert.match(bySha.err, /predates sealed manifests, so no commit can be verified against it: rewind 05-prove and prove again, or ship with a pull request URL/);
 });
 
 test('R6-8: linked evidence is refused at the gate and when staged', async (t) => {
@@ -195,7 +206,9 @@ test('R6-8: linked evidence is refused at the gate and when staged', async (t) =
   const rd = runDir(dir);
   write(dir, 'docs/grill.md', GRILL);
   fs.symlinkSync(path.relative(path.join(dir, rd, '01-grill'), path.join(dir, 'docs/grill.md')), path.join(dir, rd, '01-grill', 'grill.md'));
-  assert.match((await cli(dir, ['gate'])).err, /01-grill\/grill\.md must be a regular file/);
+  const g = await cli(dir, ['gate']);
+  assert.equal(g.code, 1);
+  assert.match(g.err, /01-grill\/grill\.md is a symlink/);
   git(dir, 'add', '-A');
   assert.match((await cli(dir, ['check', '--staged'])).out, /grill\.md is staged as a symlink/);
 });
