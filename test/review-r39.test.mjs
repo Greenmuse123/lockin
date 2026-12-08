@@ -87,7 +87,8 @@ test('R39-4: a gated slices.json moved outside and linked back never reaches the
   keepPrompt(dir, 'builder');
   const r = await cli(dir, ['dispatch', 'builder', '--slice', 'greet']);
   assert.notEqual(r.code, 0);
-  assert.match(r.err, /outside the repo root/);
+  // R40-1: a linked artifact no longer hashes as its target, so the passed gate reports drift first.
+  assert.match(r.err, /outside the repo root|artifacts changed after their gate passed: 03-slice/);
   assert.equal(fs.existsSync(path.join(dir, 'prompt.txt')), false, 'the builder never started');
 });
 

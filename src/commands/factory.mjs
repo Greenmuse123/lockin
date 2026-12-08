@@ -255,22 +255,23 @@ function skippedInput(dir, declared, target) {
 }
 
 /**
- * The declared path with its final name kept as written (a link there is still "declared under" its folder)
- * and its parent resolved the way the kernel does: on POSIX a `..` after a link goes where the link leads.
- * Null when the kernel cannot resolve the parent.
+ * Where the input is declared: on POSIX the part up to the last `..` is resolved the way the kernel does (a
+ * `..` after a link goes where the link leads); everything after it stays as written, links and `.`
+ * included, so an input named under a stage folder is still "declared under" it. Null when the kernel
+ * cannot resolve that part.
  */
 function declaredPath(root, given) {
   if (process.platform === 'win32') return path.resolve(root, given);
-  const trimmed = (path.isAbsolute(given) ? given : `${root}/${given}`).replace(/\/+$/, '');
-  const cut = trimmed.lastIndexOf('/');
-  const name = trimmed.slice(cut + 1);
-  if (name === '..' || name === '.') return kernelPath(trimmed);
-  let parent = null;
-  try { parent = kernelPath(trimmed.slice(0, cut) || '/'); } catch { /* not comparable */ }
-  return parent === null ? null : path.join(parent, name);
+  const spelled = path.isAbsolute(given) ? given : `${root}/${given}`;
+  const parts = spelled.split('/');
+  const last = parts.lastIndexOf('..');
+  if (last === -1) return path.resolve(spelled);
+  let head = null;
+  try { head = kernelPath(parts.slice(0, last + 1).join('/')); } catch { /* not comparable */ }
+  return head === null ? null : path.join(head, ...parts.slice(last + 1).filter((s) => s && s !== '.'));
 }
 
-function collectInput(root, runDir, spec) {
+function collectInput(root, runDir, spec, skip = () => false) {
   const optional = spec.endsWith('?');
   const raw = optional ? spec.slice(0, -1) : spec;
   const relPath = raw.replace('{run}', path.relative(root, runDir).replace(/\\/g, '/'));
@@ -283,10 +284,9 @@ function collectInput(root, runDir, spec) {
     return fs.readdirSync(abs)
       .filter((f) => /\.(md|json|txt)$/.test(f))
       .sort()
-      .map((f) => {
-        const rel = `${relPath.replace(/\/$/, '')}/${f}`;
-        return { rel, text: readText(insideRoot(root, rel)) };
-      });
+      .map((f) => `${relPath.replace(/\/$/, '')}/${f}`)
+      .filter((rel) => !skip(rel)) // a child linked into a skipped stage is left out too
+      .map((rel) => ({ rel, text: readText(insideRoot(root, rel)) }));
   }
   return [{ rel: relPath, text: readText(abs) }];
 }
@@ -308,16 +308,19 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
   const title = run.events[0] && run.events[0].type === 'run_created' ? run.events[0].title : '';
   if (skipped.length) parts.push({ rel: 'quick lane', text: `This is a quick-lane run (no ${skipped.join(', ')}). What it is for: "${title}". slices.json holds its acceptance criteria.` });
   const runRel = path.relative(root, run.dir).replace(/\\/g, '/');
+  const isSkipped = (given) => {
+    let target = null;
+    try { target = insideRoot(root, given); } catch { /* collectInput reports it */ }
+    return skipped.some((id) => skippedInput(path.join(run.dir, id), declaredPath(root, given), target));
+  };
   for (const spec of data.inputs || []) {
     // Only this run's own artifacts of a skipped stage ({run}/02-spec/...); shared references stay. Both the
     // declared path and the path collectInput would read (insideRoot) are compared with the skipped folder
     // by file identity, so a link either way, a `..` spelling or another case of its name (on a
     // case-insensitive Windows folder) is the same folder, and a case-distinct folder is not.
     const given = String(spec).replace(/\?$/, '').replace('{run}', runRel);
-    let target = null;
-    try { target = insideRoot(root, given); } catch { /* collectInput reports it */ }
-    if (skipped.some((id) => skippedInput(path.join(run.dir, id), declaredPath(root, given), target))) continue;
-    parts.push(...collectInput(root, run.dir, String(spec)));
+    if (isSkipped(given)) continue;
+    parts.push(...collectInput(root, run.dir, String(spec), isSkipped));
   }
   if (sliceId) {
     const locked = lockedSlices(run);

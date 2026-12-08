@@ -392,7 +392,7 @@ export async function validateStage(root, cfg, run, { env = process.env, isTTY =
   }
   if (chainOk) {
     for (const name of run.stage.artifacts) {
-      const leaf = artifactPath(run, run.stage.id, name);
+      const leaf = path.join(run.dir, run.stage.id, name); // not followed: a link is a failure, not an error
       const st = lstat(leaf);
       if (st && st.isSymbolicLink()) linked(leaf);
       else if (st && !st.isFile()) failures.push(`${run.stage.id}/${name} must be a regular file`);

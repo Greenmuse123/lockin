@@ -1,7 +1,7 @@
 // Config, stages, and runs. Stage position is DERIVED from the ledger, never stored.
 import fs from 'node:fs';
 import path from 'node:path';
-import { FACTORY_DIR, LockinError, readJson, readText, sha256, writeJson, writeText, insideRoot } from './core.mjs';
+import { FACTORY_DIR, LockinError, readJson, readText, sha256, writeJson, writeText, insideRoot, nativeReal, sameOrUnder } from './core.mjs';
 import { assertChain, appendEvent } from './ledger.mjs';
 
 export const STAGES = [
@@ -151,12 +151,24 @@ export function createRun(root, title, { lane = 'full' } = {}) {
   const id = `${String(next).padStart(3, '0')}-${slugify(title)}`;
   // factory/runs linked to shared storage is refused before anything is written there.
   const dir = insideRoot(root, path.join(FACTORY_DIR, 'runs', id));
-  insideRoot(root, path.join(FACTORY_DIR, 'runs', 'CURRENT'));
+  readCurrent(root); // refuses a CURRENT that is a link before anything is written
   for (const s of STAGES) fs.mkdirSync(path.join(dir, s.id), { recursive: true });
   writeJson(path.join(dir, 'run.json'), { id, title: title.trim(), created: new Date().toISOString(), ...(lane === 'full' ? {} : { lane }) });
   appendEvent(path.join(dir, 'ledger.ndjson'), { type: 'run_created', run: id, title: title.trim(), ...(lane === 'full' ? {} : { lane }) });
   writeText(path.join(runsDir(root), 'CURRENT'), id + '\n');
   return id;
+}
+
+/**
+ * The text of factory/runs/CURRENT, or null when there is none. A link (even a dangling one) is refused:
+ * writing through it would create a file elsewhere, and reading it would show another file's contents.
+ */
+export function readCurrent(root) {
+  const p = insideRoot(root, path.join(FACTORY_DIR, 'runs', 'CURRENT'));
+  const st = fs.lstatSync(p, { throwIfNoEntry: false });
+  if (!st) return null;
+  if (st.isSymbolicLink() || !st.isFile()) throw new LockinError('factory/runs/CURRENT must be a regular file, not a link', 'E_PATH', 'delete it and write the run id into a new file');
+  return readText(p);
 }
 
 export function resolveRunId(root, requested) {
@@ -165,7 +177,7 @@ export function resolveRunId(root, requested) {
     if (!match) throw new LockinError(`no run "${requested}"`, 'E_NO_RUN', 'lockin status --all');
     return match;
   }
-  const current = readText(path.join(runsDir(root), 'CURRENT'));
+  const current = readCurrent(root);
   const id = current && current.trim();
   if (!id || !listRuns(root).includes(id)) {
     throw new LockinError('no current run', 'E_NO_RUN', 'lockin new "<what you are building>"');
@@ -247,14 +259,31 @@ export function recordedHashMatches(runDir, stage, ev) {
   // A single-file record covers a multi-file stage (05) only partly, so it can't vouch for it.
   if (stage.artifacts.length !== 1) return false;
   const p = path.join(runDir, stage.id, stage.artifacts[0]);
-  return fs.existsSync(p) && sha256(fs.readFileSync(p)) === ev.artifactHash;
+  return ownFile(runDir, p) === 'file' && sha256(fs.readFileSync(p)) === ev.artifactHash;
+}
+
+/**
+ * Whether an artifact may be read for its hash: a regular file, not a link, in a folder that really is under
+ * the run's. Anything else is never opened (its bytes could live outside the repository).
+ */
+function ownFile(runDir, p) {
+  const st = fs.lstatSync(p, { throwIfNoEntry: false });
+  if (!st) return 'missing';
+  if (st.isSymbolicLink() || !st.isFile()) return 'linked';
+  try {
+    return sameOrUnder(nativeReal(runDir), nativeReal(path.dirname(p))) ? 'file' : 'linked';
+  } catch {
+    return 'linked';
+  }
 }
 
 /** One hash over every artifact a stage owns (missing files count as "-"). */
 export function bundleHash(runDir, stage, { raw = false } = {}) {
   const parts = stage.artifacts.map((name) => {
     const p = path.join(runDir, stage.id, name);
-    if (!fs.existsSync(p)) return `${name}:-`;
+    const own = ownFile(runDir, p);
+    if (own === 'missing') return `${name}:-`;
+    if (own === 'linked') return `${name}:linked`; // never equal to a recorded hash
     const bytes = fs.readFileSync(p);
     return `${name}:${sha256(raw ? bytes : bytes.toString('utf8').replace(/\r\n/g, '\n'))}`;
   });

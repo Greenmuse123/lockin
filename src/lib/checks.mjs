@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { FACTORY_DIR, insideRoot, parseFrontMatter, readText, sha256, writeText } from './core.mjs';
 import { readLedger, verifyChain } from './ledger.mjs';
-import { STAGES, factoryPath, ledgerStartProblem, listRuns, openRun, runsDir } from './factory.mjs';
+import { STAGES, factoryPath, ledgerStartProblem, listRuns, openRun, readCurrent, runsDir } from './factory.mjs';
 
 export const STUB_MARKER = 'LOCKIN_STUB';
 /**
@@ -72,7 +72,8 @@ export function builtinChecks(cfg) {
         const broken = [];
         const runs = listRuns(root);
         // A committed CURRENT must name a run that is committed too, or a fresh clone has no current run.
-        const pointer = readText(path.join(runsDir(root), 'CURRENT'));
+        let pointer = null;
+        try { pointer = readCurrent(root); } catch (e) { broken.push(e.message); }
         const current = pointer === null ? null : pointer.trim();
         if (current === '') broken.push('CURRENT is empty (write a run id into it, or delete it)');
         else if (current !== null && !runs.includes(current)) broken.push(`CURRENT names run "${current}", which is not here (add its folder, or fix CURRENT)`);
