@@ -852,7 +852,7 @@ const markedLine = (s) => {
       i = j - 1;
       continue;
     }
-    m += out[i];
+    m += out[i] === MARK ? '\uFFFD' : out[i]; // a literal MARK character in the text is never a mark
   }
   return m;
 };

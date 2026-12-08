@@ -210,17 +210,23 @@ export function proseReason(item) {
   const { out, kinds } = visibleScan(item);
   const re = /prose:/gi;
   let at = -1;
+  let emphasized = false;
   for (let m = re.exec(out); m; m = re.exec(out)) {
     const k = m.index;
+    // A plain "*" or "_" before the marker shows nothing only when the same mark closes it later on the line.
+    const closes = (c) => { for (let j = k + 6; j < out.length; j++) if (kinds[j] === 'p' && out[j] === c) return true; return false; };
     let b = k - 1;
-    // A link bracket or emphasis mark shows nothing: "*[prose: why](u)*" follows a space; "x**prose:" still follows x.
-    while (b >= 0 && (kinds[b] === 'l' || (kinds[b] === 'p' && (out[b] === '*' || out[b] === '_')))) b--;
-    if (kinds.slice(k, k + 6) === 'pppppp' && (b < 0 || out[b] === ' ' || out[b] === '\t')) at = k;
+    let em = false;
+    // A link bracket or a paired emphasis mark shows nothing: "*[prose: why](u)*" follows a space;
+    // "x**prose:**" still follows x, and an unmatched "*prose:" follows a visible asterisk.
+    while (b >= 0 && (kinds[b] === 'l' || (kinds[b] === 'p' && (out[b] === '*' || out[b] === '_') && closes(out[b])))) { if (kinds[b] === 'p') em = true; b--; }
+    if (kinds.slice(k, k + 6) === 'pppppp' && (b < 0 || out[b] === ' ' || out[b] === '\t')) { at = k; emphasized = em; }
   }
   if (at < 0) return null;
   let reason = ''; // link brackets show nothing; out and kinds share UTF-16 offsets
   for (let j = at + 6; j < out.length; j++) if (kinds[j] !== 'l') reason += out[j];
   reason = reason.trim();
+  if (emphasized) reason = reason.replace(/[*_]+$/, '').trim(); // the closing emphasis mark shows nothing
   // Emphasis and link punctuation are not rendered: a reason that still reads as another marker once they
   // are dropped ("**prose:**", "[](/u)prose:") is ambiguous and refused.
   if (/prose\s*:/i.test(reason.replace(/[*_~[\]`\\<>]/g, ''))) return null;

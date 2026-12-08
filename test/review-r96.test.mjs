@@ -49,7 +49,7 @@ test('R96-2: each mark is read on its own as nothing or as a word boundary', asy
 
 test('R96-3: an emphasis mark before a link holding the marker shows nothing; a letter before it still disqualifies', async () => {
   const line = '- Naming *[prose: depends on judgment](notes.md)*';
-  assert.equal(proseReason(line), 'depends on judgment*');
+  assert.equal(proseReason(line), 'depends on judgment'); // R97: the closing emphasis mark shows nothing
   const ok = await retroGate(line);
   assert.equal(ok.code, 0, ok.err);
   assert.equal(proseReason('- Name it x**prose:** judgment'), null);
