@@ -212,7 +212,8 @@ function scalar(v) {
 /** Text under `## <name>` (case-insensitive) up to the next heading of level <= 2. null if absent. */
 /**
  * The level-1 and level-2 headings of a markdown document, as CommonMark reads them: up to three leading
- * spaces, and never inside fenced code. Returns { level, name, line } with line the index of the heading.
+ * spaces, and never inside fenced code; Setext (underlined) headings too. Returns { level, name, line, end }:
+ * line is the index of the heading's first line, end of its last (the underline of a Setext heading).
  */
 export function headings(markdown) {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
@@ -223,6 +224,7 @@ export function headings(markdown) {
   // and the fence with it, and is then read again in whatever items still contain it.
   const list = [];
   let fence = null; // { mark, base }
+  let para = null; // the paragraph being read ({ start, base, text }), which an underline makes a Setext heading
   const lead = (s) => s.match(/^ */)[0].length;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].replace(/^[ \t]+/, (w) => w.replace(/\t/g, '    '));
@@ -242,20 +244,37 @@ export function headings(markdown) {
     // List markers open (nested) items: "- ```sh" opens a fence inside one.
     for (let m; (m = rest.match(/^( {0,3})([-*+]|\d{1,9}[.)])( +|$)/)); ) {
       // Content starts after 1-4 spaces of padding; with none, or five or more (indented code), after one.
-      const w = m[1].length + m[2].length + (m[3].length >= 1 && m[3].length <= 4 ? m[3].length : 1);
+      // A blank item (only spaces after the marker) also starts its content one column after the marker.
+      const empty = rest.slice(m[0].length).trim() === '';
+      const w = m[1].length + m[2].length + (!empty && m[3].length >= 1 && m[3].length <= 4 ? m[3].length : 1);
       base += w;
       rest = rest.slice(w);
       list.push(base);
-      if (m[3].length >= 5 || !m[3].length) break;
+      if (empty || m[3].length >= 5) break;
     }
     // A backtick opener has no backtick after it anywhere on the physical line (that is inline code).
     const open = rest.match(/^ {0,3}(`{3,}|~{3,})([\s\S]*)$/);
     if (open && (open[1][0] === '~' || !open[2].includes('`'))) {
       fence = { mark: open[1], base };
+      para = null;
       continue;
     }
     const h = lines[i].match(/^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/);
-    if (h) out.push({ level: h[1].length, name: (h[2] || '').trim(), line: i });
+    if (h) {
+      out.push({ level: h[1].length, name: (h[2] || '').trim(), line: i, end: i });
+      para = null;
+      continue;
+    }
+    // A Setext heading: a paragraph (in the same container) underlined with = (level 1) or - (level 2).
+    const under = rest.match(/^ {0,3}(=+|-+)[ \t]*$/);
+    if (under && para && para.base === base) {
+      out.push({ level: under[1][0] === '=' ? 1 : 2, name: para.text.join(' ').trim(), line: para.start, end: i });
+      para = null;
+      continue;
+    }
+    if (blank || under) para = null;
+    else if (para && para.base === base) para.text.push(rest.trim());
+    else para = { start: i, base, text: [rest.trim()] };
   }
   return { lines, list: out };
 }
@@ -272,7 +291,7 @@ export function section(markdown, name) {
   const k = list.findIndex((h) => h.level === 2 && h.name.toLowerCase() === want);
   if (k < 0) return null;
   const end = k + 1 < list.length ? list[k + 1].line : lines.length;
-  return lines.slice(list[k].line + 1, end).join('\n').trim();
+  return lines.slice(list[k].end + 1, end).join('\n').trim();
 }
 
 /**

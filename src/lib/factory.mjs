@@ -231,13 +231,18 @@ export function openRun(root, requested) {
   const startProblem = ledgerStartProblem(events, id);
   if (startProblem) throw new LockinError(`run ${id}: ${startProblem}`, 'E_LEDGER', 'restore the ledger from git');
   const meta = readJson(insideRoot(root, path.join(FACTORY_DIR, 'runs', id, 'run.json'))) || { id }; // a link out is refused
-  const passed = new Map();
-  for (const e of events) {
-    if (e.type === 'gate_pass') passed.set(e.stage, e);
-    if (e.type === 'rewind') for (const s of STAGES) if (s.id >= e.to) passed.delete(s.id);
-  }
   const lane = laneOf(events);
   const stages = stagesFor(lane);
+  // Replayed in order: a pass counts only for the stage that was open when it was recorded (a late pass
+  // from a gate that finished after a rewind reopened an earlier stage does not skip that stage).
+  const passed = new Map();
+  for (const e of events) {
+    if (e.type === 'gate_pass') {
+      const open = stages.find((s) => !passed.has(s.id));
+      if (open && open.id === e.stage) passed.set(e.stage, e);
+    }
+    if (e.type === 'rewind') for (const s of STAGES) if (s.id >= e.to) passed.delete(s.id);
+  }
   const stage = stages.find((s) => !passed.has(s.id));
   // An artifact that changed after its gate passed voids that gate: the run must rewind to it.
   const drift = [];
@@ -260,7 +265,7 @@ export function openRun(root, requested) {
     stageDir: stage ? path.join(dir, stage.id) : null,
     /** Events that still count as evidence for a stage: those after the latest rewind that reopened it. */
     evidence(stageId) {
-      return evidenceOf(this.events, stageId);
+      return evidenceOf(this.events, stageId, previousStage(stages, stageId));
     },
     /**
      * A guard for run.log: refuses the append if another command wrote to the ledger since this one read
@@ -389,15 +394,23 @@ export function latestProof(evidence) {
 
 /** Verify records that count for 04-build: after the latest rewind that reopened 04 and after the 03 pass in effect. */
 export function buildEvidence(run) {
-  const ev = run.evidence('04-build');
-  return ev.slice(ev.findLastIndex((e) => e.type === 'gate_pass' && e.stage === '03-slice') + 1);
+  return run.evidence('04-build'); // evidence() starts after the 03 pass in effect
 }
 
-/** Events that still count as evidence for a stage: those after the latest rewind that reopened it. */
-export function evidenceOf(events, stageId) {
+/**
+ * Events that still count as evidence for a stage: those after the latest rewind that reopened it, and
+ * after the latest pass of the stage before it (work begun under an earlier plan never counts).
+ */
+export function evidenceOf(events, stageId, previousId = null) {
   let from = 0;
-  events.forEach((e, i) => { if (e.type === 'rewind' && e.to <= stageId) from = i + 1; });
+  events.forEach((e, i) => { if ((e.type === 'rewind' && e.to <= stageId) || (previousId && e.type === 'gate_pass' && e.stage === previousId)) from = i + 1; });
   return events.slice(from);
+}
+
+/** The id of the stage before stageId in a lane, or null. */
+export function previousStage(stages, stageId) {
+  const i = stages.findIndex((s) => s.id === stageId);
+  return i > 0 ? stages[i - 1].id : null;
 }
 
 /**
@@ -413,7 +426,10 @@ export function passedProof(evidence, { readVerdict = () => null, sameFiles = (a
   // each record under its own hash format). The approved proof is the one the approval names, or (older
   // approvals) the one the covered verdict.json names, read only then; a pass that names a different one,
   // or none known, leaves what was approved unknown.
-  const approval = evidence.slice(0, at).filter((e) => e.type === 'approve' && e.stage === '05-prove' && sameFiles(e, pass)).pop();
+  const before = evidence.slice(0, at);
+  const approval = pass.approval
+    ? before.find((e) => e.type === 'approve' && e.stage === '05-prove' && e.hash === pass.approval) // validated by the gate itself
+    : before.filter((e) => e.type === 'approve' && e.stage === '05-prove' && sameFiles(e, pass)).pop();
   let named = null;
   if (approval) {
     const v = approval.proof || readVerdict();

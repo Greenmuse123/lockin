@@ -3,13 +3,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { LockinError, findRoot, requireRoot, sha256, writeText } from '../lib/core.mjs';
-import { HASH_FORMAT, STAGES, assertNoDrift, buildEvidence, createRun, evidenceOf, latestProof, listRuns, loadConfig, manifestFile, openRun, stageById, stagesFor } from '../lib/factory.mjs';
+import { HASH_FORMAT, STAGES, assertNoDrift, buildEvidence, createRun, evidenceOf, latestProof, previousStage, listRuns, loadConfig, manifestFile, openRun, stageById, stagesFor } from '../lib/factory.mjs';
 import { readLedger } from '../lib/ledger.mjs';
 import {
   approvalFor, artifactHash, isRed, lockedSlices, orderSlices, runSliceVerify, validateStage,
 } from '../lib/gates.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
-import { checkFiles } from '../lib/checks.mjs';
+import { checkFiles, evidenceIntact } from '../lib/checks.mjs';
 import { HOLDOUT_FORMAT, committedHoldout, holdoutHashNow, holdoutMessage, loadHoldout, scenarioArgv } from '../lib/holdout.mjs';
 
 const CLI = 'node factory/lockin.mjs';
@@ -89,9 +89,10 @@ export async function status({ flags, io }) {
       return t;
     }, {});
     const lessons = checkFiles(root).length;
-    if (flags.json) { io.out(JSON.stringify({ runs, totals, lessons }, null, 2)); return 0; }
+    if (flags.json) { io.out(JSON.stringify({ runs, totals, lessons, countsCover: 'the whole ledger history, events before rewinds included' }, null, 2)); return 0; }
     if (!runs.length) io.out('no runs yet: lockin new "<what you are building>"');
     for (const r of runs) io.out(`${r.id.padEnd(40)} ${r.stage.padEnd(9)} gates ${r.gatePasses} pass / ${r.gateFails} fail, verify ${r.red} red / ${r.green} green`);
+    if (runs.length) io.out('(counts cover each run\'s whole ledger history, events before rewinds included)');
     io.out(`\nlearned checks: ${lessons}; gate rework (fails): ${totals.gateFails || 0}; independence refusals: ${totals.refusals || 0}`);
     return 0;
   }
@@ -115,7 +116,7 @@ export async function status({ flags, io }) {
   const attempt = latestProof(run.evidence('05-prove'));
   const proof = attempt.proof;
   if (flags.json) {
-    io.out(JSON.stringify({ run: run.id, title: run.meta.title, lane: run.lane, stage: run.stageId, next: nextText || null, drift: run.drift, proof: proof ? proof.hash : null, ...summarize(run.events) }, null, 2));
+    io.out(JSON.stringify({ run: run.id, title: run.meta.title, lane: run.lane, stage: run.stageId, next: nextText || null, drift: run.drift, proof: proof ? proof.hash : null, ...summarize(run.events), countsCover: 'the whole ledger history, events before rewinds included' }, null, 2));
     return 0;
   }
   io.out(`run ${run.id}: "${run.meta.title}"`);
@@ -170,12 +171,13 @@ export async function gate({ flags, io }) {
   if (result.info.holdoutHash) Object.assign(extra, { holdoutHash: result.info.holdoutHash, holdoutCount: result.info.holdoutCount, holdoutFormat: result.info.holdoutFormat });
   if (result.info.shipped) Object.assign(extra, { shipped: result.info.shipped, shipVerified: result.info.shipVerified });
   if (result.info.proof) extra.proof = result.info.proof;
+  if (approval) extra.approval = approval.hash; // the approval this pass validated (under its own hash format)
   // Checked under the ledger lock: a prove that started (or finished) since validation means the pass
   // would name a proof that is no longer the latest one.
   const fresh = run.unchanged(`${CLI} gate`);
   const guard = (events) => {
     if (result.info.proof) {
-      const now = latestProof(evidenceOf(events, '05-prove'));
+      const now = latestProof(evidenceOf(events, '05-prove', previousStage(run.stages, '05-prove')));
       if (now.incomplete || !now.proof || now.proof.hash !== result.info.proof) throw new LockinError('a prove started while this gate ran; the pass would approve a proof that is no longer the latest', 'E_STAGE', `wait for it to finish, then ${CLI} gate again`);
     }
     fresh(events); // a rewind (or any other write) since this gate read the ledger voids what it validated
@@ -184,6 +186,12 @@ export async function gate({ flags, io }) {
     // approved files must still be what their gates passed.
     const again = openRun(root, run.id).drift;
     if (again.length) throw new LockinError(`artifacts changed after their gate passed while this gate ran: ${again.join(', ')}; nothing was recorded`, 'E_DRIFT', `restore them, then ${CLI} gate again`);
+    // 06 ran learned checks on the live checkout: the run evidence (sealed proof manifests included) must
+    // still be intact, checked again after them.
+    if (stage.id === '06-ship') {
+      const intact = evidenceIntact(root);
+      if (!intact.ok) throw new LockinError(`a check changed run evidence while gate 06 ran: ${intact.message}; nothing was recorded`, 'E_DRIFT', `restore it, then ${CLI} gate again`);
+    }
   };
   run.log({ type: 'gate_pass', stage: stage.id, artifactHash: validated, hashFormat: HASH_FORMAT, ...extra }, guard);
   if (result.info.shipped) io.out(`shipped: ${result.info.shipped} (${result.info.shipVerified ? 'commit verified against the proof' : 'pull request URL, NOT verified offline'})`);

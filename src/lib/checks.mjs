@@ -33,6 +33,11 @@ function normalizeResult(r) {
   return { ok: false, message: `check returned ${JSON.stringify(r)}; expected { ok, message }` };
 }
 
+/** The artifacts-intact check, run on its own: every run's passed artifacts and sealed proof manifests. */
+export function evidenceIntact(root) {
+  return builtinChecks({ budgets: {} }).find((c) => c.id === 'artifacts-intact').run(root);
+}
+
 export function builtinChecks(cfg) {
   return [
     {
