@@ -184,12 +184,21 @@ const VALIDATORS = {
     const decisions = listItems(section(md, 'Decisions'));
     if (decisions.length === 0) fail('grill.md needs a "## Decisions" section with at least one item');
     const open = section(md, 'Open questions');
+    const headings = md.replace(/\r\n/g, '\n').split('\n').filter((l) => /^##\s+open questions\s*#*\s*$/i.test(l)).length;
+    if (headings > 1) fail(`grill.md has ${headings} "## Open questions" sections; keep one`);
     if (open === null) fail('grill.md needs a "## Open questions" section (write "none" when resolved)');
     else {
       // The whole section counts: every non-blank line is "none" (bare or as a list item), else it is open.
+      // Each non-blank line is classified once: a list item (any text after the marker, a bare marker
+      // included) is an open question unless it says none; any other line must itself say none.
       const NONE = /^none\.?$/i;
-      const items = listItems(open).filter((i) => !NONE.test(i));
-      const stray = open.split('\n').map((l) => l.trim()).filter((l) => l && !/^(?:[-*+]|\d+[.)])(\s|$)/.test(l) && !NONE.test(l));
+      const items = [];
+      const stray = [];
+      for (const l of open.split('\n').map((x) => x.trim()).filter(Boolean)) {
+        const m = l.match(/^(?:[-*+]|\d+[.)])(?:\s+([\s\S]*))?$/);
+        if (m) { if (!NONE.test((m[1] || '').trim())) items.push(l); }
+        else if (!NONE.test(l)) stray.push(l);
+      }
       if (items.length) fail(`${items.length} open question(s) remain; keep grilling until the design tree is resolved`);
       if (stray.length) fail(`"## Open questions" must be empty or say "none" (it also holds: ${stray[0].slice(0, 80)})`);
     }
@@ -265,7 +274,7 @@ const VALIDATORS = {
     if (hidden && hidden.format !== HOLDOUT_FORMAT) fail('the hidden-scenario commitment of this run predates exact-byte hashing; rewind 03-slice to commit to them again, then prove again');
     if (hidden && (!proof.holdout || proof.holdout.hash !== hidden.hash)) fail('the latest proof did not run the hidden scenarios committed at 03-slice (set LOCKIN_HOLDOUT to their folder and prove again)');
     let now = null;
-    try { now = treeFingerprint(root, cfg.fingerprintExclude); } catch (e) { fail(e.fix ? `${e.message} (${e.fix})` : e.message); } // recorded as a gate failure
+    try { now = treeFingerprint(root, cfg.fingerprintExclude); } catch (e) { return fail(e.fix ? `${e.message} (${e.fix})` : e.message); } // recorded as a gate failure
     if (now && now.hash !== proof.fingerprint) fail('the working tree changed after the latest proof; re-run lockin prove');
     const verdict = readJson(artifactPath(run, '05-prove', 'verdict.json'));
     if (!verdict) return fail('05-prove/verdict.json missing (written by the verifier)');

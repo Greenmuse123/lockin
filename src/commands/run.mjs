@@ -253,76 +253,84 @@ export async function prove({ flags, io }) {
   };
   let before;
   try { before = treeFingerprint(root, cfg.fingerprintExclude, { gitIds }); } catch (e) { return failProof(e, []); }
-  for (const s of orderSlices(locked.slices)) {
-    const r = await runSliceVerify(root, cfg, s);
-    printResults(io, `slice ${s.id}`, r);
-    summary.push({ slice: s.id, ok: r.ok, results: r.results.map((x) => ({ argv: x.argv, code: x.code, stdout: x.stdout, stderr: x.stderr })) });
-    ok = ok && r.ok;
-  }
-  // Hidden scenarios committed at 03-slice: run against the same candidate, reported as pass/fail only, so
-  // nothing about them reaches whoever reads this output.
-  let holdout = null;
-  const hidden = committedHoldout(run);
-  if (!hidden && cfg.holdout) {
-    ok = false;
-    io.err('hidden scenarios: config "holdout" is on, but this run committed none at 03-slice; rewind 03-slice so the gate commits to them');
-  }
-  if (hidden) {
-    const h = loadHoldout(root, io.env);
-    if (h.error) {
+  // Anything that stops the attempt after this point (a slice program missing from PATH, a refused manifest
+  // write, a tree the proof cannot cover) is recorded as a failed proof with the slice results so far.
+  let logged = false;
+  try {
+    for (const s of orderSlices(locked.slices)) {
+      const r = await runSliceVerify(root, cfg, s);
+      printResults(io, `slice ${s.id}`, r);
+      summary.push({ slice: s.id, ok: r.ok, results: r.results.map((x) => ({ argv: x.argv, code: x.code, stdout: x.stdout, stderr: x.stderr })) });
+      ok = ok && r.ok;
+    }
+    // Hidden scenarios committed at 03-slice: run against the same candidate, reported as pass/fail only, so
+    // nothing about them reaches whoever reads this output.
+    let holdout = null;
+    const hidden = committedHoldout(run);
+    if (!hidden && cfg.holdout) {
       ok = false;
-      io.err(`hidden scenarios: ${holdoutMessage(h, io.isTTY)}`);
-    } else if (hidden.format !== HOLDOUT_FORMAT) {
-      ok = false;
-      io.err('hidden scenarios: this run committed to them before exact-byte hashing; rewind 03-slice to commit to them again');
-    } else if (h.hash !== hidden.hash) {
-      ok = false;
-      io.err('hidden scenarios changed after the 03-slice gate committed to them; restore them, or rewind 03-slice to commit to the new set');
-    } else {
-      // Only counts are printed or logged: scenario names, commands and output would hint at what they test.
-      let failed = 0;
-      let intact = true;
-      for (const sc of h.scenarios) {
-        try {
-          const r = await runSliceVerify(root, cfg, { verify: sc.verify.map((argv) => scenarioArgv(argv, h.dir)) });
-          if (!r.ok) failed++;
-        } catch {
-          failed++; // could not even start (a missing program): a failure, and its message would name paths
-        }
-        // A scenario could rewrite a later one's fixture: before the next runs, the folder must still be
-        // what 03-slice committed to. (A change undone within one scenario's own commands isn't seen.)
-        const now = holdoutHashNow(h.dir);
-        if (now.error || now.hash !== hidden.hash) { intact = false; break; }
-      }
-      if (!intact) {
+      io.err('hidden scenarios: config "holdout" is on, but this run committed none at 03-slice; rewind 03-slice so the gate commits to them');
+    }
+    if (hidden) {
+      const h = loadHoldout(root, io.env);
+      if (h.error) {
         ok = false;
-        io.err('hidden scenarios: the holdout folder changed while its scenarios ran; this proof does not count');
+        io.err(`hidden scenarios: ${holdoutMessage(h, io.isTTY)}`);
+      } else if (hidden.format !== HOLDOUT_FORMAT) {
+        ok = false;
+        io.err('hidden scenarios: this run committed to them before exact-byte hashing; rewind 03-slice to commit to them again');
+      } else if (h.hash !== hidden.hash) {
+        ok = false;
+        io.err('hidden scenarios changed after the 03-slice gate committed to them; restore them, or rewind 03-slice to commit to the new set');
       } else {
-        if (failed) ok = false;
-        io.out(`hidden scenarios: ${h.scenarios.length - failed}/${h.scenarios.length} pass${failed ? ' (the human runs them from LOCKIN_HOLDOUT to see which, and turns that into REWORK feedback)' : ''}`);
-        holdout = { hash: h.hash, passed: h.scenarios.length - failed, failed };
+        // Only counts are printed or logged: scenario names, commands and output would hint at what they test.
+        let failed = 0;
+        let intact = true;
+        for (const sc of h.scenarios) {
+          try {
+            const r = await runSliceVerify(root, cfg, { verify: sc.verify.map((argv) => scenarioArgv(argv, h.dir)) });
+            if (!r.ok) failed++;
+          } catch {
+            failed++; // could not even start (a missing program): a failure, and its message would name paths
+          }
+          // A scenario could rewrite a later one's fixture: before the next runs, the folder must still be
+          // what 03-slice committed to. (A change undone within one scenario's own commands isn't seen.)
+          const now = holdoutHashNow(h.dir);
+          if (now.error || now.hash !== hidden.hash) { intact = false; break; }
+        }
+        if (!intact) {
+          ok = false;
+          io.err('hidden scenarios: the holdout folder changed while its scenarios ran; this proof does not count');
+        } else {
+          if (failed) ok = false;
+          io.out(`hidden scenarios: ${h.scenarios.length - failed}/${h.scenarios.length} pass${failed ? ' (the human runs them from LOCKIN_HOLDOUT to see which, and turns that into REWORK feedback)' : ''}`);
+          holdout = { hash: h.hash, passed: h.scenarios.length - failed, failed };
+        }
       }
     }
+    const fp = treeFingerprint(root, cfg.fingerprintExclude, { gitIds });
+    let changed = null;
+    if (fp.hash !== before.hash) {
+      const was = new Map(before.entries.map((e) => [e.path, JSON.stringify(e)]));
+      const now = new Map(fp.entries.map((e) => [e.path, JSON.stringify(e)]));
+      changed = [...new Set([...was.keys(), ...now.keys()])].filter((p) => was.get(p) !== now.get(p)).sort();
+      ok = false;
+      io.err(`the slices changed the tree while it was being proven: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ` and ${changed.length - 5} more` : ''}`);
+      io.err('  fix: build first so verification leaves the tree as it found it, or add generated scratch output (caches, reports) to fingerprintExclude; then prove again');
+    }
+    // The manifest is what 06-ship compares a commit against; the ledger keeps its hash so it can't be swapped.
+    const manifestText = JSON.stringify(fp.entries);
+    const manifestRel = `proofs/${fp.hash}.json`;
+    writeText(manifestFile(run, manifestRel), manifestText); // never through a linked proofs folder or file
+    logged = true;
+    const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, manifest: manifestRel, manifestHash: sha256(manifestText), slices: summary, ...(holdout ? { holdout } : {}), ...(changed ? { changedDuringProof: changed.slice(0, 50) } : {}) });
+    io.out(`proof ${rec.hash} ${ok ? 'PASSED' : 'FAILED'} over ${fp.files} files`);
+    if (ok) io.out(`next: ${CLI} dispatch verifier. It inspects the real behavior against THIS proof (it must not run prove again), prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "${rec.hash}"`);
+    return ok ? 0 : 1;
+  } catch (e) {
+    if (logged) throw e;
+    return failProof(e, summary);
   }
-  let fp;
-  try { fp = treeFingerprint(root, cfg.fingerprintExclude, { gitIds }); } catch (e) { return failProof(e, summary); }
-  let changed = null;
-  if (fp.hash !== before.hash) {
-    const was = new Map(before.entries.map((e) => [e.path, JSON.stringify(e)]));
-    const now = new Map(fp.entries.map((e) => [e.path, JSON.stringify(e)]));
-    changed = [...new Set([...was.keys(), ...now.keys()])].filter((p) => was.get(p) !== now.get(p)).sort();
-    ok = false;
-    io.err(`the slices changed the tree while it was being proven: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ` and ${changed.length - 5} more` : ''}`);
-    io.err('  fix: build first so verification leaves the tree as it found it, or add generated scratch output (caches, reports) to fingerprintExclude; then prove again');
-  }
-  // The manifest is what 06-ship compares a commit against; the ledger keeps its hash so it can't be swapped.
-  const manifestText = JSON.stringify(fp.entries);
-  const manifestRel = `proofs/${fp.hash}.json`;
-  writeText(manifestFile(run, manifestRel), manifestText); // never through a linked proofs folder or file
-  const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, manifest: manifestRel, manifestHash: sha256(manifestText), slices: summary, ...(holdout ? { holdout } : {}), ...(changed ? { changedDuringProof: changed.slice(0, 50) } : {}) });
-  io.out(`proof ${rec.hash} ${ok ? 'PASSED' : 'FAILED'} over ${fp.files} files`);
-  if (ok) io.out(`next: ${CLI} dispatch verifier. It inspects the real behavior against THIS proof (it must not run prove again), prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "${rec.hash}"`);
-  return ok ? 0 : 1;
 }
 
 export { readLedger };
