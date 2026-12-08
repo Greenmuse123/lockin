@@ -62,17 +62,18 @@ test('R55-2: a rewind between reading the slice plan and the proof start records
 test('R55-3: a legacy (unnamed) 05 pass approved the proof its verdict names', async () => {
   const A = { type: 'proof', hash: 'a', ok: true };
   const B = { type: 'proof', hash: 'b', ok: true };
-  const pass = { type: 'gate_pass', stage: '05-prove' };
+  const pass = { type: 'gate_pass', stage: '05-prove', artifactHash: 'h' };
+  const ok = { type: 'approve', stage: '05-prove', artifactHash: 'h' };
   // B failed after the pass for A: A is superseded.
-  const failedLater = passedProof([A, pass, { type: 'proof_started', attempt: 'x' }, { type: 'proof', hash: 'c', attempt: 'x', ok: false }], 'a');
+  const failedLater = passedProof([A, ok, pass, { type: 'proof_started', attempt: 'x' }, { type: 'proof', hash: 'c', attempt: 'x', ok: false }], () => 'a');
   assert.equal(failedLater.proof, A);
   assert.equal(failedLater.superseded, true);
   // B finished before the unnamed pass, but the approved verdict names A.
-  const between = passedProof([A, B, pass], 'a');
+  const between = passedProof([A, B, ok, pass], () => 'a');
   assert.equal(between.proof, A);
   assert.equal(between.superseded, true);
   // No verdict proof in the ledger: unknown.
-  assert.equal(passedProof([A, pass], null).unknown, true);
+  assert.equal(passedProof([A, ok, pass], () => null).unknown, true);
   // Through gate 06 and the check: a legacy pass whose approved proof is not in the evidence.
   return (async () => {
     const dir = await repo();

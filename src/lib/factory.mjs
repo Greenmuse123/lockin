@@ -398,20 +398,33 @@ export function evidenceOf(events, stageId) {
  * The proof a 05-prove pass approved: the one its pass names, or (passes from before they named it) the
  * latest proof before the pass. superseded: a prove started after that proof (its result may be pending).
  */
-export function passedProof(evidence, verdictProof = null) {
+export function passedProof(evidence, readVerdict = () => null) {
   const at = evidence.findLastIndex((e) => e.type === 'gate_pass' && e.stage === '05-prove');
   if (at < 0) return { pass: null, proof: null, superseded: false, unknown: false };
   const pass = evidence[at];
   const latest = latestProof(evidence);
-  // A pass from before passes named their proof approved the proof its verdict.json names (that file is
-  // covered by the pass's artifact hash). Without one in the ledger, what was approved is not known.
-  const named = pass.proof || (typeof verdictProof === 'string' ? verdictProof : null);
+  // A pass from before passes named their proof approved the proof its verdict.json names, if a human
+  // approved those same files before it (an approval in the same interval with the pass's artifact hash).
+  // Otherwise what was approved is not known. The verdict is read only then.
+  let named = pass.proof || null;
+  if (!named) {
+    const approved = pass.artifactHash && evidence.slice(0, at).some((e) => e.type === 'approve' && e.stage === '05-prove' && e.artifactHash === pass.artifactHash);
+    const v = approved ? readVerdict() : null;
+    named = typeof v === 'string' ? v : null;
+  }
   const proof = named ? evidence.slice(0, at).find((e) => e.type === 'proof' && e.hash === named) || null : null;
   if (!proof) return { pass, proof: null, superseded: false, unknown: true };
   return { pass, proof, superseded: latest.incomplete || !latest.proof || latest.proof.hash !== proof.hash, unknown: false };
 }
 
-/** The proof hash the run's 05-prove/verdict.json names, or null. */
+/** The proof hash the run's 05-prove/verdict.json names, or null: a regular file in real run folders only. */
 export function verdictProof(run) {
-  try { const v = JSON.parse(fs.readFileSync(path.join(run.dir, '05-prove', 'verdict.json'), 'utf8')); return typeof v.proof === 'string' ? v.proof : null; } catch { return null; }
+  const dir = path.join(run.dir, '05-prove');
+  const file = path.join(dir, 'verdict.json');
+  try {
+    for (const p of [run.dir, dir]) if (!fs.lstatSync(p).isDirectory()) return null;
+    if (!fs.lstatSync(file).isFile()) return null; // never a FIFO, device or link
+    const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return typeof v.proof === 'string' ? v.proof : null;
+  } catch { return null; }
 }

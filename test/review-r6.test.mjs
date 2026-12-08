@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { _lock, appendEvent, readLedger, verifyChain } from '../src/lib/ledger.mjs';
 import { commitDrift, gitSeesBinary, treeFingerprint } from '../src/lib/fingerprint.mjs';
-import { builderDispatches } from '../src/lib/factory.mjs';
+import { HASH_FORMAT, builderDispatches, openRun, stageById } from '../src/lib/factory.mjs';
+import { artifactHash } from '../src/lib/gates.mjs';
 import { _staged, stagedCheck } from '../src/lib/checks.mjs';
 import { runsLockinCheck } from '../src/commands/factory.mjs';
 import { GRILL, SLICES, advanceTo, cli, git, read, repo, runDir, tmpDir, write } from './helpers.mjs';
@@ -187,7 +188,10 @@ test('R6-7: the manifest requirement follows the 05 pass in effect', async () =>
   const legacy = appendEvent(ledger, { run: id, type: 'proof', ok: true, fingerprint: proof.fingerprint });
   const vf = path.join(dir, rd, '05-prove', 'verdict.json');
   fs.writeFileSync(vf, JSON.stringify({ ...JSON.parse(fs.readFileSync(vf, 'utf8')), proof: legacy.hash }));
-  appendEvent(ledger, { run: id, type: 'gate_pass', stage: '05-prove' });
+  // ...and a human approved those very files before the pass.
+  const h = artifactHash(openRun(dir, id), stageById('05-prove'));
+  appendEvent(ledger, { run: id, type: 'approve', stage: '05-prove', artifactHash: h, hashFormat: HASH_FORMAT, by: 'tester', mode: 'noninteractive' });
+  appendEvent(ledger, { run: id, type: 'gate_pass', stage: '05-prove', artifactHash: h, hashFormat: HASH_FORMAT });
   assert.equal((await cli(dir, ['check'])).code, 0);
   assert.match((await cli(dir, ['status'])).out, /predates sealed manifests.*rewind 05-prove/);
   write(dir, `${rd}/06-ship/ship.md`, '# Ship\nPR https://github.com/acme/greet/pull/7\n');

@@ -88,7 +88,7 @@ Add `--gemini` to `init` to write a `GEMINI.md` import, and `--ci` to add `.gith
 node factory/lockin.mjs rewind 01-grill --why "the decision on empty names changed"
 ```
 
-That stage and every later gate must pass again with **new** evidence: proofs, verifier dispatches, RED/GREEN records, and approvals from before the rewind no longer count. The rewind is recorded in the ledger. A gate pass, an approval, and the start of a prove are recorded only if the ledger and the stage files are still exactly what the command read and checked; if a rewind or any other lockin command wrote in between, nothing is recorded and the command says to run it again. An approval signs the files as they were when it began. The `context` command and the `artifacts-intact` check (pre-commit and CI) refuse drifted artifacts too.
+That stage and every later gate must pass again with **new** evidence: proofs, verifier dispatches, RED/GREEN records, and approvals from before the rewind no longer count. The rewind is recorded in the ledger. A gate pass, an approval, a verify result and the start of a prove are recorded only if the ledger is still exactly what the command read; if a rewind or any other lockin command wrote in between, nothing is recorded and the command says to run it again. Gate passes and approvals also recheck the stage files they validated (an approval signs the files as they were when it began), and a prove start rechecks `slices.json`. The `context` command and the `artifacts-intact` check (pre-commit and CI) refuse drifted artifacts too.
 
 ## Two lanes
 

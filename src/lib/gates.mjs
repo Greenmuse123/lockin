@@ -330,7 +330,7 @@ const VALIDATORS = {
     const md = readText(artifactPath(run, '06-ship', 'ship.md'));
     if (md === null) return fail('06-ship/ship.md missing');
     noPlaceholders(md, 'ship.md', fail);
-    const passed = passedProof(run.evidence('05-prove'), verdictProof(run));
+    const passed = passedProof(run.evidence('05-prove'), () => verdictProof(run));
     if (passed.unknown) return fail('the proof 05-prove approved is not in the ledger; lockin rewind 05-prove, then prove and approve again');
     if (passed.superseded) return fail('a prove ran after 05-prove passed; ship only what was approved (lockin rewind 05-prove to approve the newer proof)');
     const proof = passed.proof;
@@ -361,6 +361,12 @@ const VALIDATORS = {
     else if (url) Object.assign(ctx.info, { shipped: `pr ${url[0]}`, shipVerified: false });
     const results = await runAllChecks(root, cfg);
     for (const r of results.filter((x) => !x.ok)) fail(`check "${r.id}" fails: ${r.message}`);
+    // The checks ran against the live checkout: what ships must still be what was proven after them.
+    if (now.hash === proof.fingerprint) {
+      let after = null;
+      try { after = treeFingerprint(root, cfg.fingerprintExclude); } catch (e) { return fail(e.fix ? `${e.message} (${e.fix})` : e.message); }
+      if (after.hash !== proof.fingerprint) fail('a check changed the working tree while gate 06 ran; what ships must be what was proven (make the check leave the tree as it found it)');
+    }
   },
 
   async '07-retro'(ctx) {

@@ -241,6 +241,9 @@ export async function verify({ flags, io }) {
   }
   let allOk = true;
   for (const s of targets) {
+    // The result is evidence only for the stage and 03 pass it started under: recorded only if nothing
+    // (a rewind) was written to the ledger while the command ran.
+    const fresh = run.unchanged(`${CLI} verify`);
     const r = await runSliceVerify(root, cfg, s);
     if (r.launchFailed) {
       // Nothing ran, so this is neither RED nor GREEN evidence: no record.
@@ -249,7 +252,7 @@ export async function verify({ flags, io }) {
       allOk = false;
       continue;
     }
-    run.log({ type: 'verify', slice: s.id, ok: r.ok, started: true, slicesHash: locked.hash, results: r.results.map((x) => ({ argv: x.argv, code: x.code })) });
+    run.log({ type: 'verify', slice: s.id, ok: r.ok, started: true, slicesHash: locked.hash, results: r.results.map((x) => ({ argv: x.argv, code: x.code })) }, fresh);
     printResults(io, `slice ${s.id}`, r);
     allOk = allOk && r.ok;
   }
@@ -273,7 +276,11 @@ export async function prove({ flags, io }) {
   const attempt = crypto.randomBytes(8).toString('hex');
   // Only against the ledger the slice plan was read from: a rewind in between would let this attempt
   // count for a plan it never ran.
-  run.log({ type: 'proof_started', attempt }, run.unchanged(`${CLI} prove`));
+  const fresh = run.unchanged(`${CLI} prove`);
+  run.log({ type: 'proof_started', attempt }, (events) => {
+    fresh(events);
+    if (lockedSlices(run).hash !== locked.hash) throw new LockinError('slices.json changed while prove started; nothing was recorded', 'E_SLICES', 'restore it, then prove again');
+  });
   // Anything that stops the attempt (a tree the proof cannot cover, a slice program that is gone, a refused
   // manifest write) becomes its failed result, with the slice results so far. Logging that result is outside
   // this conversion: an error while appending it propagates and is never followed by a second result.

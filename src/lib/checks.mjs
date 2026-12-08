@@ -107,7 +107,7 @@ export function builtinChecks(cfg) {
             // Only the 05 pass still in effect (after the latest rewind that reopened 05) counts, with
             // the proof it passed on.
             const ev = run.evidence('05-prove');
-            const passed = passedProof(ev, verdictProof(run));
+            const passed = passedProof(ev, () => verdictProof(run));
             const proof = passed.proof;
             if (passed.unknown) drifted.push(`${id}: the proof 05-prove approved is not in the ledger (lockin rewind 05-prove)`);
             if (passed.superseded) drifted.push(`${id}: a prove ran after 05-prove passed (lockin rewind 05-prove)`);

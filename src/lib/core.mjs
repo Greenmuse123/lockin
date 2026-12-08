@@ -217,10 +217,11 @@ function scalar(v) {
 export function headings(markdown) {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
   const out = [];
-  // list: the content column of the list item the scan is in (null outside lists). A fence remembers the
-  // column it is contained at (base): its lines and closer are read from there, and a non-blank line
-  // indented less ends the list item and the fence with it, and is then read again outside them.
-  let list = null;
+  // list: the content columns of the (nested) list items the scan is in, outermost first. A non-blank
+  // line leaves only the items it is indented less than. A fence remembers the column it is contained at
+  // (base): its lines and closer are read from there, and a non-blank line indented less ends that item
+  // and the fence with it, and is then read again in whatever items still contain it.
+  const list = [];
   let fence = null; // { mark, base }
   const lead = (s) => s.match(/^ */)[0].length;
   for (let i = 0; i < lines.length; i++) {
@@ -229,23 +230,20 @@ export function headings(markdown) {
     if (fence) {
       if (!blank && fence.base > 0 && lead(line) < fence.base) {
         fence = null;
-        list = null;
       } else {
         const close = line.slice(fence.base).match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
         if (close && close[1][0] === fence.mark[0] && close[1].length >= fence.mark.length) fence = null;
         continue;
       }
     }
-    let base = 0;
-    let rest = line;
-    if (list !== null && !blank) {
-      if (lead(line) >= list) { base = list; rest = line.slice(list); } else list = null;
-    }
+    if (!blank) while (list.length && lead(line) < list[list.length - 1]) list.pop();
+    let base = blank || !list.length ? 0 : list[list.length - 1];
+    let rest = line.slice(base);
     // List markers open (nested) items: "- ```sh" opens a fence inside one.
     for (let m; (m = rest.match(/^( {0,3})([-*+]|\d{1,9}[.)])( {1,4}|$)/)); ) {
       base += m[0].length;
       rest = rest.slice(m[0].length);
-      list = base;
+      list.push(base);
     }
     // A backtick opener has no backtick after it anywhere on the physical line (that is inline code).
     const open = rest.match(/^ {0,3}(`{3,}|~{3,})([\s\S]*)$/);
