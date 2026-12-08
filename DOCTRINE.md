@@ -8,7 +8,7 @@ A principle without enforcement is a wish. Each row names the mechanism and the 
 |---|---|---|---|---|---|
 | 1 | The folder structure is the orchestration | ICM | numbered `factory/stages/`; the stage position comes from the run ledger | Enforced | e2e: full run |
 | 2 | Layered context (L0 identity, L1 routing, L2 contract, L3 reference, L4 artifacts) | ICM | `AGENTS.md`, `factory/CONTEXT.md`, stage contracts, `reference/`, `runs/` | Structural | init tests |
-| 3 | Load only what the stage needs | ICM, PT (guard the context window) | `context` emits the contract plus declared inputs only, with a hard byte budget | Enforced | context test |
+| 3 | Load only what the stage needs | ICM, PT (guard the context window) | `context` emits a short header (run, stage, output folder), the contract and its declared inputs; a quick-lane run adds a note with the run title (standing in for the skipped grill and spec), and `--slice` adds that slice's locked record; all under a hard byte budget | Enforced | context test |
 | 4 | Every output is an edit surface; state lives in files | ICM | all artifacts are plain md/json in the run folder; a fresh agent resumes from `status`. Editing a passed stage's artifact is detected as drift; `rewind` reopens it explicitly | Enforced | status, drift/rewind tests |
 | 5 | Humans review at stage boundaries | ICM | `approve` at 01 and 05; needs a TTY; bound to the artifact's hash | Enforced (bypassable by a determined local user) | approval tests |
 | 6 | Grill until the design tree is resolved | MP | the 01 gate needs zero open questions, at least one decision, no placeholders | Enforced (form) | grill tests |

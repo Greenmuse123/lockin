@@ -1,6 +1,7 @@
 // Factory-level commands: init, context, check, learn, doctor, hooks, guard.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -474,12 +475,12 @@ export function runsLockinCheck(text) {
     // `return`, `exec`) means nothing after it counts. `exit 1` and other literal failures are fine: they
     // block the commit too.
     const exits = [...t.matchAll(/(?:^|[\s;&|(])(exit|return)(?=\s|;|\)|$)\s*([^\s;)&|]*)/g)];
-    // `exec`, `eval`, `source` or `.` anywhere in a command list hands control to something else, which may
-    // exit successfully without coming back (`[ -x ./shared ] && exec ./shared`), also behind variable
-    // assignments or a command prefix (`STAGE=x exec ./shared`, `command exec ./shared`).
-    const prefixes = `(?:(?:[A-Za-z_]\\w*=(?:"[^"]*"|'[^']*'|\\S)*|command|builtin|time|!)\\s+)*`;
-    const handsOff = new RegExp(`(?:^|[;&|(]\\s*)${prefixes}(exec|eval|source|\\.)(?=\\s|$)`);
-    if (exits.some((x) => x[1] === 'return' || !/^[1-9]\d*$/.test(x[2])) || handsOff.test(t)) return false;
+    // `exec`, `eval`, `source` or `.` hands control to something else, which may exit successfully without
+    // coming back (`[ -x ./shared ] && exec ./shared`, `STAGE=x exec ./shared`, `command -p exec ./shared`).
+    // Whatever prefixes it, such a word anywhere on a line before the check makes the hook unverified (a
+    // word inside quoted text counts too: fail closed). One linear pass over the words, no backtracking.
+    const handsOff = t.split(/[\s;&|()<>`"'=]+/).some((w) => w === 'exec' || w === 'eval' || w === 'source' || w === '.');
+    if (exits.some((x) => x[1] === 'return' || !/^[1-9]\d*$/.test(x[2])) || handsOff) return false;
     // A line ending in `&&`, `||` or `|` (a comment may follow) continues on the next line, which then runs
     // only on a condition: unverified, like a backslash continuation.
     if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*(#.*)?$/.test(t)) return false;
@@ -594,7 +595,39 @@ const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * `hooksDir`: git's active hooks folder, relative to the repo root (".githooks") or absolute when
  * core.hooksPath points outside the repo. It is protected like .git/hooks.
  */
-export function guardDecision(payload, { hooksDir = null, holdout = null } = {}) {
+/**
+ * Whether a tool call names the holdout folder (`holdout`: its absolute spellings). A path is matched as
+ * the folder itself or something under it, never a sibling sharing its prefix (`vault` is not
+ * `vault-docs`, nor `vault notes`). A relative path or one starting with `~` is read the way the tool would
+ * read it, against `cwd` and `home`, both as written and normalized. In a shell command every word is such
+ * a path; an absolute spelling is also found in the command text, ending at a shell word boundary.
+ */
+function holdoutNamed(input, shell, holdout, cwd, home) {
+  const norm = (s) => s.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const hs = holdout.map(norm).filter(Boolean);
+  if (!hs.length) return false;
+  const under = (p) => hs.some((h) => p === h || p.startsWith(`${h}/`));
+  const forms = (w) => {
+    let x = w;
+    if (home && (x === '~' || x.startsWith('~/') || x.startsWith('~\\'))) x = `${home}${x.slice(1)}`;
+    const out = [x];
+    if (!path.isAbsolute(x) && cwd) out.push(`${cwd}${path.sep}${x}`, path.resolve(cwd, x));
+    else if (path.isAbsolute(x)) out.push(path.resolve(x));
+    return out.map(norm);
+  };
+  const files = [input.file_path, input.notebook_path, input.path].filter((x) => typeof x === 'string');
+  if (files.some((p) => forms(p).some(under))) return true;
+  const base = typeof input.path === 'string' ? input.path : cwd;
+  if (typeof input.pattern === 'string' && forms(input.pattern).concat(base ? forms(`${base}${path.sep}${input.pattern}`) : []).some(under)) return true;
+  if (shell && typeof input.command === 'string') {
+    const text = norm(input.command);
+    if (hs.some((h) => new RegExp(`${escapeRe(h)}(?=$|[/\\s"'\`;|&()<>*?,])`).test(text))) return true;
+    if (input.command.split(/[\s;&|()<>`"'=]+/).filter(Boolean).some((w) => forms(w).some(under))) return true;
+  }
+  return false;
+}
+
+export function guardDecision(payload, { hooksDir = null, holdout = null, cwd = null, home = null } = {}) {
   const input = payload && payload.tool_input ? payload.tool_input : {};
   // Hidden scenarios are for the prover and the human. Any tool call that names their folder, or the
   // variable that points at it, is refused (a speed bump for an in-session agent, not a sandbox).
@@ -605,13 +638,7 @@ export function guardDecision(payload, { hooksDir = null, holdout = null } = {})
   const shell = payload && /^(Bash|PowerShell)$/.test(payload.tool_name);
   if (shell && reach.some((x) => x.includes('lockin_holdout'))) return { block: true, why: 'hidden scenarios (LOCKIN_HOLDOUT) are not for agents' };
   // `holdout`: the folder's spellings (as configured, canonical); a tool call naming any of them is refused.
-  // Matched at a path-component boundary: the folder itself or something inside it, never a sibling that
-  // shares its prefix (`vault` does not match `vault-docs`).
-  for (const one of [].concat(holdout || [])) {
-    const h = one.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-    const re = h && new RegExp(`${escapeRe(h)}(?=$|[/\\s"'\`;|&()<>*?,])`);
-    if (re && reach.some((x) => re.test(x))) return { block: true, why: 'hidden scenarios are not for agents' };
-  }
+  if (holdoutNamed(input, shell, [].concat(holdout || []), cwd, home)) return { block: true, why: 'hidden scenarios are not for agents' };
   let pathRules = PATH_RULES;
   let writeRules = SHELL_WRITE_RULES;
   if (hooksDir && hooksDir.toLowerCase() !== '.git/hooks') {
@@ -651,7 +678,8 @@ export async function guard({ io }) {
   } catch {
     return 0; // not a hook payload; nothing to judge
   }
-  const d = guardDecision(payload, { hooksDir: hooksDirFor(typeof payload.cwd === 'string' ? payload.cwd : io.cwd), holdout: holdoutSpellings(io.env) });
+  const cwd = typeof payload.cwd === 'string' ? payload.cwd : io.cwd;
+  const d = guardDecision(payload, { hooksDir: hooksDirFor(cwd), holdout: holdoutSpellings(io.env, io.cwd), cwd, home: os.homedir() });
   if (d.block) {
     io.err(`lockin guard: blocked. ${d.why}.`);
     return 2;

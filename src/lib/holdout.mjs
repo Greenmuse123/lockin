@@ -36,23 +36,23 @@ function holdoutSetting(env) {
 }
 
 /** The holdout folder from the environment, or null. `~` is the home folder. */
-export function holdoutDir(env) {
+export function holdoutDir(env, cwd = process.cwd()) {
   const v = holdoutSetting(env);
   if (!v) return null;
   const p = v === '~' || v.startsWith('~/') || v.startsWith('~\\') ? `${os.homedir()}${v.slice(1)}` : v;
   // Windows applies `..` to the text before it opens anything, and a drive-relative path (C:qa) uses that
   // drive's current folder: path.resolve does both. POSIX applies `..` after the links before it are
   // followed, so there the path is made absolute but not normalized.
-  if (WIN) return path.resolve(p);
-  return path.isAbsolute(p) ? p : `${process.cwd()}${path.sep}${p}`;
+  if (WIN) return path.resolve(cwd, p);
+  return path.isAbsolute(p) ? p : `${cwd}${path.sep}${p}`;
 }
 
 /**
  * Every spelling of the holdout folder that names it to a tool: as configured, normalized (Windows), and
  * canonical. The guard refuses a tool call that names any of them.
  */
-export function holdoutSpellings(env) {
-  const dir = holdoutDir(env);
+export function holdoutSpellings(env, cwd = process.cwd()) {
+  const dir = holdoutDir(env, cwd);
   if (!dir) return [];
   // As written in the variable too (Windows normalizes `dir`, which would lose `C:\qa\x\..\hidden`).
   // Only an absolute setting: a bare name like `hidden` would match any folder of that name.
