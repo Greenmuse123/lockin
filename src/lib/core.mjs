@@ -373,7 +373,7 @@ export function frontMatterEnd(lines, { loose = false } = {}) {
   const yaml = (l) => {
     if (/^[ \t]*(?:#.*)?$/.test(l)) return true;
     const kv = l.match(/^[A-Za-z0-9_-]+:([ \t].*)?$/);
-    if (kv) { listKey = !(kv[1] || '').trim(); return true; }
+    if (kv) { listKey = /^[ \t]*$/.test(kv[1] || ''); return true; }
     return listKey && /^[ \t]+-[ \t]+\S.*$/.test(l);
   };
   return lines.slice(1, close).every(yaml) ? close + 1 : 0;
@@ -382,7 +382,7 @@ export function frontMatterEnd(lines, { loose = false } = {}) {
 /** Markup a reader does not see in a name: link brackets and targets, emphasis and code marks. */
 const TAG = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^>]*)?\/?>/g;
 const LINK_TARGET = /\]\((?:[^()\\]|\\.|\((?:[^()\\]|\\.)*\))*\)|\]\[[^\]]*\]/g;
-const unmark = (s) => String(s).replace(TAG, '').replace(LINK_TARGET, '').replace(/[*_`[\]]/g, '');
+const unmark = (s) => String(s).replace(/\\([!-/:-@[-`{-~])/g, '$1').replace(TAG, '').replace(LINK_TARGET, '').replace(/[*_`[\]]/g, '');
 const MARKUP = /<[!/A-Za-z]|\]\(|\]\[|`/; // a tag or comment, a link, a code span
 
 /**
@@ -437,7 +437,7 @@ export function showsText(text) {
  * original text (an angle destination is never taken for a tag).
  */
 export function visibleText(text) {
-  return inlineScan(String(text).replace(CONTAINER, '')).out;
+  return inlineScan(String(text).replace(CONTAINER, '').replace(/^\[[ xX]\](?=[ \t]|$)/, '')).out;
 }
 
 /** True when a line opens an inline link ("](") that does not close on that line (a link split across lines). */
@@ -662,7 +662,7 @@ export function section(markdown, name, { evidence = false } = {}) {
   // still end the block above them); blank lines at either end are dropped, but the first line keeps its
   // indentation (four spaces make it code, not a list item).
   const body = lines.slice(start, end).map((l, j) => (evidence && (delims.has(start + j) || indented.has(start + j)) ? '' : l));
-  return body.join('\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd().replace(/^[ \t]+$/, '');
+  return body.join('\n').replace(/^(?:[ \t]*\n)+/, '').replace(/[ \t\n]+$/, '').replace(/^[ \t]+$/, '');
 }
 
 /**
@@ -671,7 +671,7 @@ export function section(markdown, name, { evidence = false } = {}) {
  */
 export function listLines(text) {
   // A list item whose content is indented code inside a container ("- >     text") says nothing: an empty item.
-  return String(text || '').split('\n').filter((l) => l.trim()).map((l) => ({ raw: l.trim(), item: containerCode(l) ? '' : listItemText(l) }));
+  return String(text || '').split('\n').filter((l) => /[^ \t]/.test(l)).map((l) => ({ raw: l.trim(), item: containerCode(l) ? '' : listItemText(l) }));
 }
 
 /** Bullet or numbered list items in a block of markdown. */

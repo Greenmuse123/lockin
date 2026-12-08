@@ -198,7 +198,7 @@ export function stripCodeSpans(s) {
 }
 
 /** Inline HTML that shows a reader nothing, or not what is written: refused in governed documents. */
-const HIDDEN_ELEMENTS = new Set(['template', 'script', 'style', 'noscript', 'title', 'head', 'meta', 'link', 'base', 'iframe', 'object', 'embed', 'datalist', 'dialog', 'audio', 'video', 'canvas', 'noembed', 'noframes', 'frameset', 'frame', 'param', 'source', 'track']);
+const HIDDEN_ELEMENTS = new Set(['template', 'script', 'style', 'noscript', 'title', 'head', 'meta', 'link', 'base', 'iframe', 'object', 'embed', 'datalist', 'dialog', 'audio', 'video', 'canvas', 'noembed', 'noframes', 'frameset', 'frame', 'param', 'source', 'track', 'svg', 'math']);
 const hiddenTag = (t) => { const { name, attrs } = tagParts(t); return HIDDEN_ELEMENTS.has(name) || ['hidden', 'style', 'popover'].some((a) => attrs.includes(a)); };
 
 /** A governed section appears at most once: a second copy would be read by a person but not by the gate. */
