@@ -369,7 +369,7 @@ export function frontMatterEnd(lines, { loose = false } = {}) {
   const close = lines.indexOf('---', 1);
   if (close < 0) return 0;
   if (loose) return close + 1; // evidence never comes from anything a renderer could take for metadata
-  const yaml = (l) => /^(?:[A-Za-z0-9_-]+:(?:[ \t].*)?|[ \t]+\S.*|[ \t]*#.*|[ \t]*)$/.test(l);
+  const yaml = (l) => /^(?:[A-Za-z0-9_-]+:(?:[ \t].*)?|[ \t]+-[ \t]+\S.*|[ \t]*#.*|[ \t]*)$/.test(l);
   return lines.slice(1, close).every(yaml) ? close + 1 : 0;
 }
 
@@ -568,9 +568,10 @@ export function hasProse(text) {
   let open = false; // a paragraph is open, so a deeper line continues it rather than starting code
   return String(text || '').split('\n').some((l) => {
     const x = expandTabs(l);
-    if (!x.trim()) { open = false; return false; }
-    if (!open && !/^ {0,3}\S/.test(x)) return false; // indented code
-    if (/^ {0,3}\S/.test(x) && (THEMATIC.test(x) || /^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}|~{3,})/.test(x))) { open = false; return false; }
+    if (/^[ \t]*$/.test(x)) { open = false; return false; }
+    const margin = /^ {0,3}[^ \t]/.test(x);
+    if (!open && !margin) return false; // indented code
+    if (margin && (THEMATIC.test(x) || /^ {0,3}#{1,6}(?:[ \t]|$)/.test(x) || FENCE_OPEN.test(x))) { open = false; return false; }
     open = true;
     return !containerCode(l) && showsText(l);
   });
@@ -697,14 +698,14 @@ export function layoutProblems(markdown) {
       itemCol = -1; prev = 'para'; continue;
     }
     if (delims.has(i)) {
-      if (ind > 0 || MARK.test(x.trimStart())) bad(i, 'a fence must start at the left margin, outside a list item');
+      if (ind > 0 || MARK.test(x.replace(/^[ \t]+/, ''))) bad(i, 'a fence must start at the left margin, outside a list item');
       itemCol = -1; prev = 'fence'; continue;
     }
     if (itemCol >= 0 && ind >= itemCol && prev !== 'para') { // the open item's own content
       const body = x.slice(itemCol);
       if (/^ {4}/.test(body)) bad(i, 'indented code inside a list item is not supported; use a fence at the left margin');
-      else if (MARK.test(body.trimStart())) bad(i, 'a nested list is not supported in a governed document; keep each list flat');
-      else if (HEAD.test(body.trimStart()) || THEMATIC.test(body)) bad(i, 'a list item holds plain text only (no heading or rule inside it)');
+      else if (MARK.test(body.replace(/^[ \t]+/, ''))) bad(i, 'a nested list is not supported in a governed document; keep each list flat');
+      else if (HEAD.test(body.replace(/^[ \t]+/, '')) || THEMATIC.test(body)) bad(i, 'a list item holds plain text only (no heading or rule inside it)');
       prev = 'item'; continue;
     }
     if (THEMATIC.test(x) && ind <= 3) { itemCol = -1; prev = 'rule'; continue; }
@@ -714,14 +715,15 @@ export function layoutProblems(markdown) {
       if (prev === 'para') bad(i, 'a list needs a blank line (or a heading) before it, not a paragraph line');
       if (/^[ \t]*$/.test(content)) bad(i, 'an empty list item is not supported; write its text on the marker line');
       else if (/^ {5,}/.test(content)) bad(i, 'a list item that opens with indented code is not supported; use a fence at the left margin');
-      else if (MARK.test(content.trimStart()) || HEAD.test(content.trimStart()) || THEMATIC.test(content.trimStart()) || /^(?:`{3,}|~{3,})/.test(content.trimStart())) {
+      else if (MARK.test(content.replace(/^[ \t]+/, '')) || HEAD.test(content.replace(/^[ \t]+/, '')) || THEMATIC.test(content.replace(/^[ \t]+/, '')) || /^(?:`{3,}|~{3,})/.test(content.replace(/^[ \t]+/, ''))) {
         bad(i, 'a list item holds plain text only (no nested list, heading, rule or fence on its line)');
       }
       itemCol = itemContentColumn(x); prev = 'item'; continue;
     }
     if (ind >= 4 && prev !== 'para') { bad(i, 'indented code is not supported in a governed document; use a fence'); itemCol = -1; prev = 'code'; continue; }
+    if (ind > 0 && prev !== 'para') bad(i, 'text outside a list item starts at the left margin (indent only the lines of a list item)');
     itemCol = -1;
-    prev = ind <= 3 && HEAD.test(x.trimStart()) ? 'heading' : 'para';
+    prev = ind <= 3 && HEAD.test(x.replace(/^[ \t]+/, '')) ? 'heading' : 'para';
   }
   return out;
 }
