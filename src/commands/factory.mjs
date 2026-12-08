@@ -426,7 +426,14 @@ export function runsLockinCheck(text) {
 // Words that change which later lines run, or hand the hook to something else, when they start a command:
 // a hook using them before the check is unverified.
 const CONTROL = new Set(['if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'while', 'until', 'for', 'select', 'do', 'done',
-  'function', '{', '}', '[[', ']]', '!', 'time', 'coproc', 'return', 'trap', 'exec', 'eval', 'source', '.', 'command', 'builtin']);
+  'function', '{', '}', '[[', ']]', '!', 'time', 'coproc', 'return', 'trap', 'exec', 'eval', 'source', '.', 'command', 'builtin',
+  // An alias (or shell option that enables one) can make any later word mean `exit 0`.
+  'alias', 'unalias', 'shopt', 'enable']);
+// An exit status the shell reports as a failure: 1 to 255 (`exit 256` is 0).
+const FAILURE = /^([1-9]|[1-9]\d|1\d\d|2[0-4]\d|25[0-5])$/;
+// `set -o` names whose effect on running the hook is known; `+o` may also switch noexec off.
+const SET_O = /^(errexit|nounset|xtrace|verbose|noglob|allexport|noclobber|pipefail)$/;
+const SET_O_OFF = /^(errexit|nounset|xtrace|verbose|noglob|allexport|noclobber|pipefail|noexec)$/;
 
 /**
  * A POSIX shell line read as a whitelist: plain words (letters, digits and `_./:=@,+%~^-`, `$NAME` and
@@ -498,9 +505,10 @@ function plainCommands(line) {
     pendingOp = false;
   }
   if (pendingOp) return null; // continues on the next line, conditionally
-  const cmds = out.filter((cmd) => cmd.length);
-  cmds.ops = ops;
-  return cmds;
+  // A command of redirections only (`|| >.check-failed`) still runs and succeeds: unverified, never dropped.
+  if (out.some((cmd) => !cmd.length)) return null;
+  out.ops = ops;
+  return out;
 }
 
 /**
@@ -546,7 +554,7 @@ export function lockinCheckLine(text) {
       const staged = args.includes('--staged');
       if (cmd[0] === 'exec' && cmds.length === 1) return { staged };
       if (cmd[0] === 'exec') return null;
-      if (cmds.length === 2 && cmds.ops[0] === '||' && cmds[1].length === 2 && cmds[1][0] === 'exit' && /^[1-9]\d*$/.test(cmds[1][1])) return { staged };
+      if (cmds.length === 2 && cmds.ops[0] === '||' && cmds[1].length === 2 && cmds[1][0] === 'exit' && FAILURE.test(cmds[1][1])) return { staged };
       if (cmds.length !== 1) return null;
       const rest = lines.slice(i + 1).every((x) => !x.trim() || x.trim().startsWith('#'));
       return setE || rest ? { staged } : null;
@@ -559,27 +567,29 @@ export function lockinCheckLine(text) {
       // Any of these words anywhere on the line hands control elsewhere (`env X=1 exec ./shared`): fail closed.
       if (cmd.some((w) => w === 'exec' || w === 'eval' || w === 'source' || w === '.')) return null;
       if (CONTROL.has(head)) return null;
+      // A command name from a variable (`$skip`) could be anything, `exit 0` included.
+      if (head.includes('$')) return null;
       if (head === 'exit') {
-        if (cmd.length !== k + 2 || !/^[1-9]\d*$/.test(cmd[k + 1])) return null; // exit 0, exit $x, bare exit
+        if (cmd.length !== k + 2 || !FAILURE.test(cmd[k + 1])) return null; // exit 0, exit 256, exit $x, bare exit
         continue;
       }
       if (head === 'set') {
         // Follow errexit (`set -e`, `set +e`, `set -o errexit`, `set +o errexit`). Only options, alone on
         // the line: `set --` or any operand sets positional arguments, so the hook is unverified.
         if (cmds.length !== 1 || k !== 0) return null;
+        // Only options whose effect on running the hook is known are accepted (like the interpreter line):
+        // `set -t` or `-o onecmd` stop after one command, so any other option is unverified.
         const tok = cmd.slice(1);
         for (let j = 0; j < tok.length; j++) {
           const x = tok[j];
-          if (!/^[-+][a-zA-Z]+$/.test(x)) return null;
           const on = x[0] === '-';
+          // n (noexec) only switched off; o at the end of a cluster names an option in the next word.
+          if (!(on ? /^-[euxvfaC]*o?$/ : /^\+[euxvfaCn]*o?$/).test(x) || x.length < 2) return null;
           if (x.slice(1).includes('e')) setE = on;
-          if (on && x.slice(1).includes('n')) return null; // noexec: the rest is read, not run
           if (x.endsWith('o')) {
-            // `-o name` (also at the end of a cluster like -euo): the next word names the option.
             const opt = tok[j + 1];
-            if (!opt || /^[-+]/.test(opt)) return null;
+            if (!opt || !(on ? SET_O : SET_O_OFF).test(opt)) return null;
             if (opt === 'errexit') setE = on;
-            if (on && opt === 'noexec') return null;
             j++;
           }
         }
@@ -712,10 +722,15 @@ function shellWords(cmd, powershell = false, depth = 0) {
   // PowerShell: an unquoted comma makes an array for a cmdlet (`'a','b'` is two paths), but a native
   // program gets the whole text as one argument (`node x.mjs a,b/c`). Both readings are kept.
   let group = null;
+  // Which command each word belongs to (`;`, `&`, `|` and a newline start the next one), so a nested
+  // shell's script never takes the outer commands after it.
+  const cmdOf = [];
+  let cmdNo = 0;
+  const push = (x) => { words.push(x); cmdOf.push(cmdNo); };
   const end = (comma = false) => {
     if (comma) group = `${group ?? ''}${w},`;
-    else if (group !== null) { words.push(group + w); group = null; }
-    if (has) words.push(w);
+    else if (group !== null) { push(group + w); group = null; }
+    if (has) push(w);
     w = '';
     has = false;
   };
@@ -743,8 +758,10 @@ function shellWords(cmd, powershell = false, depth = 0) {
       const nl = cmd.indexOf('\n', i);
       i = nl === -1 ? cmd.length : nl;
     } else if (powershell && c === ',') end(true);
-    else if (/[\s;&|()<>]/.test(c) || (!powershell && c === '`')) end();
-    else { w += c; has = true; }
+    else if (/[\s;&|()<>]/.test(c) || (!powershell && c === '`')) {
+      end();
+      if (/[;&|\n]/.test(c)) cmdNo++;
+    } else { w += c; has = true; }
   }
   end();
   // A command string handed to another shell (`sh -c 'ls a b'`, `pwsh -Command '...'`) is split by that
@@ -760,25 +777,30 @@ function shellWords(cmd, powershell = false, depth = 0) {
       if (/^(sh|bash|dash|ksh|zsh)$/.test(name)) {
         let j = k + 1;
         let script = false;
-        for (; j < words.length && /^[-+][A-Za-z-]/.test(words[j]); j++) {
+        for (; j < words.length && cmdOf[j] === cmdOf[k] && /^[-+][A-Za-z-]/.test(words[j]); j++) {
           const opt = words[j];
           if (opt === '--') { j++; break; }
-          if (/^--/.test(opt)) continue; // long options (--norc, --login) take no operand here
+          if (/^--(rcfile|init-file)$/.test(opt)) { j++; continue; } // these take a file name
+          if (/^--/.test(opt)) continue; // other long options (--norc, --login) take no operand
           if (opt.slice(1).includes('c')) script = true;
           if (/^[-+][A-Za-z]*o$/.test(opt) || /^[-+][A-Za-z]*O$/.test(opt)) j++; // -o name, -O shopt
         }
-        if (script && j < words.length) { scripts.add(j); nested.push(...shellWords(words[j], false, depth + 1)); }
+        if (script && j < words.length && cmdOf[j] === cmdOf[k]) { scripts.add(j); nested.push(...shellWords(words[j], false, depth + 1)); }
       } else if (/^(pwsh|powershell)$/.test(name)) {
         const valued = /^-(executionpolicy|ex|ep|workingdirectory|wd|configurationname|config|settingsfile|inputformat|in|outputformat|of|o|version|v|windowstyle|w|psconsolefile|custompipename)$/i;
         let j = k + 1;
-        for (; j < words.length && words[j].startsWith('-'); j++) {
+        let wd = null;
+        for (; j < words.length && cmdOf[j] === cmdOf[k] && words[j].startsWith('-'); j++) {
           if (/^-(c|command)$/i.test(words[j])) {
-            // Everything after -Command is the script.
-            const rest = words.slice(j + 1);
-            rest.forEach((_, n) => scripts.add(j + 1 + n));
-            nested.push(...shellWords(rest.join(' '), true, depth + 1));
+            // The rest of this command (not the outer commands after it) is the script.
+            const rest = [];
+            for (let n = j + 1; n < words.length && cmdOf[n] === cmdOf[k]; n++) { rest.push(words[n]); scripts.add(n); }
+            // Its relative paths are relative to -WorkingDirectory, when one is given.
+            const inner = shellWords(rest.join(' '), true, depth + 1);
+            nested.push(...(wd === null ? inner : inner.map((x) => (path.isAbsolute(x) || /^~/.test(x) ? x : path.join(wd, x)))));
             break;
           }
+          if (/^-(workingdirectory|wd)$/i.test(words[j])) wd = words[j + 1] ?? null;
           if (valued.test(words[j])) j++;
         }
       }
