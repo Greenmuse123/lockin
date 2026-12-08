@@ -16,7 +16,7 @@ The orchestrator runs `node factory/lockin.mjs prove` (it re-runs every slice an
 7. Gate. When it passes, the human reviews and approves.
 
 ## 06-ship
-Commit everything that was proven (git-ignored build output the proof covered included, or exclude it with `fingerprintExclude` before proving). Write `ship.md` with the commit SHA; the gate checks that commit holds exactly the proven tree. A PR URL alone passes but is recorded as unverified. Gate.
+Commit everything that was proven (git-ignored build output the proof covered included, or exclude it with `fingerprintExclude` before proving). **Never commit credentials:** `.env`, `.env.local`, key files and secret folders belong in `fingerprintExclude` (in `factory/config.json`, owned by the human) before `prove`; if one shows up as "proven but not in the commit", stop and ask the human to exclude it, then prove again. Write `ship.md` with the commit SHA; the gate checks that commit holds exactly the proven tree. A PR URL alone passes but is recorded as unverified. Gate.
 
 ## 07-retro: make the factory stricter
 List every correction from the run: pushback, REWORK, failed gates, your own repeated slips. For each one:

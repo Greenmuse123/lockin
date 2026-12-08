@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseFrontMatter, readText, writeText } from './core.mjs';
 import { readLedger, verifyChain } from './ledger.mjs';
-import { factoryPath, listRuns, openRun, runsDir } from './factory.mjs';
+import { factoryPath, ledgerStartProblem, listRuns, openRun, runsDir } from './factory.mjs';
 
 export const STUB_MARKER = 'LOCKIN_STUB';
 
@@ -54,8 +54,17 @@ export function builtinChecks(cfg) {
       run(root) {
         const broken = [];
         for (const id of listRuns(root)) {
-          const res = verifyChain(readLedger(path.join(runsDir(root), id, 'ledger.ndjson')));
+          let events;
+          try {
+            events = readLedger(path.join(runsDir(root), id, 'ledger.ndjson'));
+          } catch (e) {
+            broken.push(`${id} (${e.message})`);
+            continue;
+          }
+          const res = verifyChain(events);
+          const start = ledgerStartProblem(events, id);
           if (!res.ok) broken.push(`${id} (event ${res.index + 1})`);
+          else if (start) broken.push(`${id} (${start})`);
         }
         return { ok: broken.length === 0, message: broken.length ? `chain broken: ${broken.join(', ')}` : 'all ledgers verify' };
       },
@@ -94,17 +103,33 @@ export function stagedCheck() {
     why: 'A commit stores the index; an edited artifact staged and then restored in the working tree would slip past a working-tree check.',
     builtin: true,
     run(root) {
-      let out;
+      const gitOut = (args, input) => execFileSync('git', args, { cwd: root, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'] }).toString();
+      let differ;
+      let staged;
       try {
-        out = execFileSync('git', ['diff', '--name-only', '-z', '--', 'factory/runs'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+        differ = gitOut(['diff', '--name-only', '-z', '--', 'factory/runs']).split('\0').filter(Boolean);
+        staged = gitOut(['ls-files', '-z', '--', 'factory/runs']).split('\0').filter(Boolean);
       } catch {
-        return { ok: false, message: 'could not compare the index with the working tree (is this a git repository?)' };
+        return { ok: false, message: 'could not read the git index (is this a git repository?)' };
       }
-      const differ = out.split('\0').filter(Boolean);
-      return {
-        ok: differ.length === 0,
-        message: differ.length ? `staged run files differ from the working tree; stage or restore them: ${differ.slice(0, 3).join(', ')}` : 'staged run evidence matches what was checked',
-      };
+      if (differ.length) return { ok: false, message: `staged run files differ from the working tree; stage or restore them: ${differ.slice(0, 3).join(', ')}` };
+      // Check the index itself: the ledgers and artifacts exactly as the commit will hold them. A passed
+      // artifact that was never staged (an untracked grill.md) is missing there, and that fails.
+      const snap = fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-staged-'));
+      try {
+        if (staged.length) gitOut(['checkout-index', '-z', '--stdin', `--prefix=${snap.replace(/\\/g, '/')}/`], `${staged.join('\0')}\0`);
+        const problems = [];
+        for (const c of builtinChecks({ budgets: {} }).filter((x) => x.id === 'ledgers-intact' || x.id === 'artifacts-intact')) {
+          const r = normalizeResult(c.run(snap));
+          if (!r.ok) problems.push(r.message);
+        }
+        return {
+          ok: problems.length === 0,
+          message: problems.length ? `as staged: ${problems.join('; ')}` : 'the staged run evidence is complete and intact',
+        };
+      } finally {
+        fs.rmSync(snap, { recursive: true, force: true });
+      }
     },
   };
 }

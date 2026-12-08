@@ -152,11 +152,20 @@ export function resolveRunId(root, requested) {
   return id;
 }
 
+/** A run's history must exist and begin where the run did; an emptied ledger is erased evidence. */
+export function ledgerStartProblem(events, id) {
+  if (!events.length) return 'the ledger is missing or empty';
+  if (events[0].type !== 'run_created' || events[0].run !== id) return 'the ledger does not begin with this run\'s run_created event';
+  return null;
+}
+
 export function openRun(root, requested) {
   const id = resolveRunId(root, requested);
   const dir = insideRoot(root, path.join(FACTORY_DIR, 'runs', id));
   const ledgerFile = path.join(dir, 'ledger.ndjson');
   const events = assertChain(ledgerFile);
+  const startProblem = ledgerStartProblem(events, id);
+  if (startProblem) throw new LockinError(`run ${id}: ${startProblem}`, 'E_LEDGER', 'restore the ledger from git');
   const meta = readJson(path.join(dir, 'run.json')) || { id };
   const passed = new Map();
   for (const e of events) {
@@ -236,9 +245,17 @@ export function assertNoDrift(run) {
   }
 }
 
-/** The builder dispatch that produced the code in play: dispatched at 04-build, since the latest rewind that reopened it. */
+/**
+ * Builder dispatches that may have produced the code in play, since the latest rewind that reopened
+ * 04-build. Dispatches recorded before lockin logged a stage (no `stage` field) are ambiguous, so they
+ * count: independence then holds against every model that might have built it.
+ */
+export function builderDispatches(run) {
+  return run.evidence('04-build').filter((e) => e.type === 'dispatch' && e.role === 'builder' && (e.stage === '04-build' || e.stage === undefined));
+}
+
 export function lastBuilderDispatch(run) {
-  return run.evidence('04-build').filter((e) => e.type === 'dispatch' && e.role === 'builder' && e.stage === '04-build').pop() || null;
+  return builderDispatches(run).pop() || null;
 }
 
 export function stageById(id) {

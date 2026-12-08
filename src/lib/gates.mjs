@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { listItems, placeholders, readJson, readText, section, sha256 } from './core.mjs';
-import { bundleHash, lastBuilderDispatch, normalizeModel, recordedHashMatches } from './factory.mjs';
+import { builderDispatches, bundleHash, lastBuilderDispatch, normalizeModel, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
 import { checkFiles, loadCheck, runAllChecks, selfTest } from './checks.mjs';
@@ -245,6 +245,8 @@ const VALIDATORS = {
       const lastBuild = lastBuilderDispatch(run);
       const lastVerify = evidence.slice(evidence.indexOf(proof) + 1).filter((e) => e.type === 'dispatch' && e.role === 'verifier' && e.code === 0).pop();
       if (lastBuild && normalizeModel(lastBuild.model) !== b) fail(`builder_model "${b}" does not match the dispatched builder "${lastBuild.model}"`);
+      const builtBy = builderDispatches(run).map((e) => e.model).find((m) => lastVerify && normalizeModel(m) === normalizeModel(lastVerify.model));
+      if (cfg.independence && builtBy) fail(`independence: the dispatched verifier "${lastVerify.model}" also built this run`);
       if (lastVerify && normalizeModel(lastVerify.model) !== v) fail(`verifier_model "${v}" does not match the dispatched verifier "${lastVerify.model}"`);
       if (cfg.requireDispatchedVerifier) {
         if (!lastVerify) {

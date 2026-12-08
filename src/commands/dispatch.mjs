@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { LockinError, requireRoot, sha256 } from '../lib/core.mjs';
-import { assertNoDrift, lastBuilderDispatch, loadConfig, normalizeModel, openRun } from '../lib/factory.mjs';
+import { assertNoDrift, builderDispatches, loadConfig, normalizeModel, openRun } from '../lib/factory.mjs';
 import { runArgv } from '../lib/exec.mjs';
 import { buildContext } from './factory.mjs';
 
@@ -28,9 +28,10 @@ export async function dispatch({ args, flags, io }) {
   const adapter = cfg.adapters[adapterName];
 
   if (role === 'verifier' && cfg.independence) {
-    const lastBuild = lastBuilderDispatch(run);
-    const builderModel = lastBuild ? lastBuild.model : cfg.adapters[cfg.roles.builder].model;
-    if (normalizeModel(builderModel) === normalizeModel(adapter.model)) {
+    const built = builderDispatches(run).map((e) => e.model);
+    const candidates = built.length ? built : [cfg.adapters[cfg.roles.builder].model];
+    const builderModel = candidates.find((m) => normalizeModel(m) === normalizeModel(adapter.model));
+    if (builderModel) {
       run.log({ type: 'dispatch_refused', role, model: adapter.model, reason: 'verifier equals builder' });
       io.err(`independence: the verifier (${adapter.model}) is the same model that built this (${builderModel}). Refused.`);
       io.err('  fix: point roles.verifier at a different adapter in factory/config.json');

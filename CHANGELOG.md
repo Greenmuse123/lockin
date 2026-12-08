@@ -22,4 +22,9 @@ First public release.
 - `fingerprintExclude`: a trailing `/` marks a folder, anything else an exact path; `.env` is excluded by default.
 - Artifact hashes ignore CRLF vs LF; records from earlier formats still verify.
 - `check --staged` (used by the pre-commit hook) refuses staged run evidence that differs from what was checked. `hooks install` keeps your own pre-commit hook.
-- The guard protects the hooks folder git actually uses (`core.hooksPath`). Only the exact npm cmd-shim is unwrapped, and its own `node.exe` is honored.
+- `prove` fixes the candidate tree before verification and fails if the slices change it. Blob ids are computed in-process from the bytes that were hashed; only line-ending conversion is accepted as a git filter.
+- Executable bits come from the file system wherever it has them; symlink targets are compared byte for byte.
+- `check --staged` checks the ledgers and artifacts exactly as the index holds them. An emptied ledger fails `ledgers-intact`.
+- Independence holds against every model that may have built the run, legacy records included.
+- `init --upgrade` replaces generated files that are still unchanged (the 05 contract, the default `fingerprintExclude`) and names the customized ones to merge by hand.
+- The guard protects the hooks folder git actually uses (`core.hooksPath`, inside the repo or not). A commented-out check is not counted as installed. Only the exact npm cmd-shim is unwrapped, and its own `node.exe` is honored.

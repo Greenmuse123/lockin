@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
+  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
 } from '../lib/core.mjs';
 import { DEFAULT_CONFIG, assertNoDrift, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
 import { appendEvent } from '../lib/ledger.mjs';
@@ -79,6 +79,42 @@ jobs:
         run: node factory/lockin.mjs check
 `;
 
+const normalized = (t) => t.replace(/\r\n/g, '\n');
+
+// sha256 (LF line endings) of template files as earlier lockin versions generated them. On --upgrade a
+// file still equal to one of these is replaced; anything else is the owner's and is kept.
+const GENERATED_BEFORE = {
+  'factory/stages/05-prove/CONTEXT.md': [
+    '0fccc7dd97ae7fcbe24e93630bf1eb8f8d74462725006ac277be6d3f73f49627',
+    'c8f695efa10efafa73faf938dfc6cb40a9c6156f86489b378418310d8be52514',
+  ],
+};
+
+// fingerprintExclude defaults earlier versions wrote into factory/config.json.
+const OLD_DEFAULT_EXCLUDES = [
+  ['.git/', 'node_modules/', 'factory/runs/', '.next/', '.turbo/', '.cache/', 'coverage/'],
+];
+
+/** Bring an existing config up to the current defaults where the owner never changed them. */
+export function migrateConfig(text) {
+  const notes = [];
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { text, notes: ['factory/config.json is not valid JSON; fix it, then run init --upgrade again'] };
+  }
+  const ex = raw.fingerprintExclude;
+  if (Array.isArray(ex) && OLD_DEFAULT_EXCLUDES.some((d) => JSON.stringify(d) === JSON.stringify(ex))) {
+    raw.fingerprintExclude = [...DEFAULT_CONFIG.fingerprintExclude];
+    return { text: `${JSON.stringify(raw, null, 2)}\n`, notes };
+  }
+  if (Array.isArray(ex) && !ex.includes('.env')) {
+    notes.push('factory/config.json fingerprintExclude is customized and lacks ".env": add ".env" and every other credential file, or the proof (and 06-ship) will require committing them');
+  }
+  return { text, notes };
+}
+
 function blockOf(content) {
   return `${MARK_START}\n${content.trim()}\n${MARK_END}\n`;
 }
@@ -91,7 +127,7 @@ export async function init({ flags, io }) {
     throw new LockinError('init runs from the lockin package, not from the vendored copy', 'E_USAGE', 'npx github:OWNER/lockin init <same flags>');
   }
   const plan = planInit(target, flags);
-  const report = { created: [], appended: [], updated: [], kept: [] };
+  const report = { created: [], appended: [], updated: [], kept: [], notes: [] };
   const created = [];
   const backups = new Map();
   try {
@@ -126,6 +162,24 @@ export async function init({ flags, io }) {
         backups.set(item.abs, existing);
         fs.writeFileSync(item.abs, item.content);
         report.updated.push(item.rel);
+      } else if (flags.upgrade && item.mode === 'create' && GENERATED_BEFORE[item.rel] && normalized(existing) !== normalized(item.content)) {
+        // A file an earlier lockin generated: replace it only if nobody changed it since.
+        if (GENERATED_BEFORE[item.rel].includes(sha256(normalized(existing)))) {
+          backups.set(item.abs, existing);
+          fs.writeFileSync(item.abs, item.content);
+          report.updated.push(item.rel);
+        } else {
+          report.kept.push(item.rel);
+          report.notes.push(`${item.rel} is customized and was kept; compare it with ${path.join(PKG_ROOT, 'template', item.rel)} and merge by hand`);
+        }
+      } else if (flags.upgrade && item.rel === 'factory/config.json') {
+        const migrated = migrateConfig(existing);
+        if (migrated.text !== existing) {
+          backups.set(item.abs, existing);
+          fs.writeFileSync(item.abs, migrated.text);
+          report.updated.push(item.rel);
+        } else report.kept.push(item.rel);
+        report.notes.push(...migrated.notes);
       } else {
         report.kept.push(item.rel);
       }
@@ -142,6 +196,7 @@ export async function init({ flags, io }) {
   show('kept (already present)', report.kept);
   const staleTool = report.kept.some((r) => r.startsWith('factory/tool/')) && !flags.upgrade;
   if (staleTool) io.out('note: factory/tool already existed and was kept; run init --upgrade to replace it with this version');
+  for (const n of report.notes) io.out(`note: ${n}`);
   io.out(`\nnext:\n  ${CLI} doctor\n  ${CLI} hooks install\n  ${CLI} new "<what you are building>"`);
   return 0;
 }
@@ -272,7 +327,7 @@ export async function doctor({ flags, io }) {
     add(fs.existsSync(path.join(root, 'AGENTS.md')) ? 'ok' : 'fail', 'AGENTS.md present', 'lockin init');
     const pre = gitHooksDir(root);
     const hook = pre && readText(path.join(pre, 'pre-commit'));
-    add(hook && hook.includes('lockin') ? 'ok' : 'warn', 'git pre-commit runs lockin check', `${CLI} hooks install --git`);
+    add(hook && runsLockinCheck(hook) ? 'ok' : 'warn', `git pre-commit runs lockin check${hook && runsLockinCheck(hook) && hook !== PRE_COMMIT ? ' (from your own hook)' : ''}`, `${CLI} hooks install --git`);
     const settings = readJson(path.join(root, '.claude', 'settings.json'));
     add(hasHook(settings, 'PreToolUse', GUARD_HOOK, GUARD_MATCHER) ? 'ok' : 'warn', 'Claude Code guard hook installed as lockin writes it (matcher, onFailure: block; needs Claude Code 2.1.295+)', `${CLI} hooks install --claude (repairs an edited entry; or install the lockin plugin)`);
   }
@@ -333,6 +388,14 @@ const OLD_PRE_COMMITS = ['#!/bin/sh\n# lockin: every commit must pass the factor
 const isLockinHook = (h, hook) => h && h.command === hook.command && JSON.stringify(h.args) === JSON.stringify(hook.args);
 
 /** True only when lockin's entry is present exactly as installed: same matcher, and the hook object equal key for key (no async, no timeout). */
+/** True when an active (non-comment) line of a shell hook runs `node factory/lockin.mjs check`. */
+export function runsLockinCheck(text) {
+  return String(text).split(/\r?\n/).some((l) => {
+    const t = l.trim();
+    return !t.startsWith('#') && /^(exec\s+)?node\s+["']?(\.\/)?factory\/lockin\.mjs["']?\s+check(\s|$)/.test(t);
+  });
+}
+
 function hasHook(settings, event, hook, matcher) {
   const list = (settings && settings.hooks && settings.hooks[event]) || [];
   const want = JSON.stringify(canonical(hook));
@@ -357,7 +420,7 @@ export async function hooks({ args, flags, io }) {
       const file = path.join(dir, 'pre-commit');
       const existing = readText(file);
       const ours = existing === null || existing === PRE_COMMIT || OLD_PRE_COMMITS.includes(existing.replace(/\r\n/g, '\n'));
-      if (!ours && /lockin\.mjs["']?\s+check\b/.test(existing)) {
+      if (!ours && runsLockinCheck(existing)) {
         // The owner's own hook already runs the check: never overwrite it.
         io.out(`git: ${file} is yours and already runs lockin check; left as is${/--staged/.test(existing) ? '' : ' (add --staged so it checks what is committed)'}`);
       } else if (!ours) {
@@ -420,8 +483,8 @@ const SHELL_WRITE_RULES = PROTECTED.map(([p, why]) => [new RegExp(`${WRITERS}[^\
 const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * `hooksDir`: git's active hooks folder relative to the repo root (for example ".githooks" when
- * core.hooksPath points there). It is protected like .git/hooks.
+ * `hooksDir`: git's active hooks folder, relative to the repo root (".githooks") or absolute when
+ * core.hooksPath points outside the repo. It is protected like .git/hooks.
  */
 export function guardDecision(payload, { hooksDir = null } = {}) {
   const input = payload && payload.tool_input ? payload.tool_input : {};
@@ -447,13 +510,13 @@ export function guardDecision(payload, { hooksDir = null } = {}) {
   return { block: false };
 }
 
-/** git's active hooks folder, repo-relative, or null when it is outside the repo or git is absent. */
+/** git's active hooks folder: repo-relative when inside the repo, else absolute; null without git. */
 function hooksDirFor(start) {
   const root = findRoot(start);
   const dir = root && gitHooksDir(root);
   if (!dir) return null;
   const rel = path.relative(root, dir).replace(/\\/g, '/');
-  return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : null;
+  return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : dir.replace(/\\/g, '/');
 }
 
 export async function guard({ io }) {

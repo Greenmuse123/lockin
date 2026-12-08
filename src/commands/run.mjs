@@ -222,18 +222,31 @@ export async function prove({ flags, io }) {
   if (locked.error) throw new LockinError(locked.error, 'E_SLICES');
   let ok = true;
   const summary = [];
+  // The candidate is fixed BEFORE verification. If a slice rewrites part of it (a build step that an
+  // earlier slice already tested), no slice can be said to have passed the tree that would be certified.
+  const gitIds = fs.existsSync(path.join(root, '.git'));
+  const before = treeFingerprint(root, cfg.fingerprintExclude, { gitIds });
   for (const s of orderSlices(locked.slices)) {
     const r = await runSliceVerify(root, cfg, s);
     printResults(io, `slice ${s.id}`, r);
     summary.push({ slice: s.id, ok: r.ok, results: r.results.map((x) => ({ argv: x.argv, code: x.code, stdout: x.stdout, stderr: x.stderr })) });
     ok = ok && r.ok;
   }
-  const fp = treeFingerprint(root, cfg.fingerprintExclude, { gitIds: fs.existsSync(path.join(root, '.git')) });
+  const fp = treeFingerprint(root, cfg.fingerprintExclude, { gitIds });
+  let changed = null;
+  if (fp.hash !== before.hash) {
+    const was = new Map(before.entries.map((e) => [e.path, JSON.stringify(e)]));
+    const now = new Map(fp.entries.map((e) => [e.path, JSON.stringify(e)]));
+    changed = [...new Set([...was.keys(), ...now.keys()])].filter((p) => was.get(p) !== now.get(p)).sort();
+    ok = false;
+    io.err(`the slices changed the tree while it was being proven: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ` and ${changed.length - 5} more` : ''}`);
+    io.err('  fix: build first so verification leaves the tree as it found it, or add generated scratch output (caches, reports) to fingerprintExclude; then prove again');
+  }
   // The manifest is what 06-ship compares a commit against; the ledger keeps its hash so it can't be swapped.
   const manifestText = JSON.stringify(fp.entries);
   const manifestRel = `proofs/${fp.hash}.json`;
   writeText(path.join(run.dir, manifestRel), manifestText);
-  const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, manifest: manifestRel, manifestHash: sha256(manifestText), slices: summary });
+  const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, manifest: manifestRel, manifestHash: sha256(manifestText), slices: summary, ...(changed ? { changedDuringProof: changed.slice(0, 50) } : {}) });
   io.out(`proof ${rec.hash} ${ok ? 'PASSED' : 'FAILED'} over ${fp.files} files`);
   if (ok) io.out(`next: ${CLI} dispatch verifier. It inspects the real behavior against THIS proof (it must not run prove again), prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "${rec.hash}"`);
   return ok ? 0 : 1;

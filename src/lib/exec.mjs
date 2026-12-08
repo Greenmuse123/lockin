@@ -16,6 +16,11 @@ export function resolveCommand(cmd, env = process.env, cwd = process.cwd()) {
     const abs = path.resolve(cwd, cmd); // relative commands resolve against the repo, not the caller
     return fs.existsSync(abs) ? abs : null;
   }
+  return searchPath(cmd, env);
+}
+
+/** The first match for `cmd` on PATH (with PATHEXT on Windows). Never the current directory. */
+export function searchPath(cmd, env = process.env) {
   const dirs = (env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
   const exts = _platform.win32
     ? ['', ...(env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').map((e) => e.toLowerCase())]
@@ -86,7 +91,9 @@ export function planSpawn(argv, env = process.env, cwd = process.cwd()) {
   if (_platform.win32 && /\.(cmd|bat)$/i.test(resolved)) {
     const shim = unwrapNpmShim(resolved);
     if (shim) {
-      const onPath = resolveCommand('node', env, cwd);
+      // As the shim would: its own node.exe, else "node" from PATH (this ignores the current directory,
+      // which cmd.exe would also search; a repo-local node.exe is never run). Last resort: this node.
+      const onPath = searchPath('node', env);
       const node = shim.node || (onPath && !/\.(cmd|bat)$/i.test(onPath) ? onPath : process.execPath);
       return { file: node, args: [shim.script, ...args], verbatim: false, display };
     }
