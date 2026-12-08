@@ -486,8 +486,29 @@ export function runsLockinCheck(text) {
     // A here-document (`<<`) turns the lines after it into text, so a check line there might only be
     // printed: unverified.
     if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*(#.*)?$|<</.test(t)) return false;
+    // A quote left open at the end of a line continues on the next lines as text (a multi-line
+    // `printf '...'` message), so a check line there might only be printed: unverified.
+    if (leavesQuoteOpen(t)) return false;
   }
   return false;
+}
+
+/** Whether a POSIX shell line ends inside a '...' or "..." string (comments and \ escapes understood). */
+function leavesQuoteOpen(line) {
+  let q = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q === "'") { if (c === "'") q = null; continue; }
+    if (q === '"') {
+      if (c === '\\') i++;
+      else if (c === '"') q = null;
+      continue;
+    }
+    if (c === '\\') i++;
+    else if (c === "'" || c === '"') q = c;
+    else if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) return false; // a comment: the rest is not code
+  }
+  return q !== null;
 }
 
 /** git skips a hook file it cannot execute (POSIX); Windows has no such bit. */
@@ -598,10 +619,14 @@ const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * core.hooksPath points outside the repo. It is protected like .git/hooks.
  */
 /**
- * The words of a shell command as the shell would split them: quotes ('...', "...") keep spaces inside a
- * word; whitespace and ; & | ( ) < > end one. `--opt=value` also yields `value`. Good enough to find paths.
+ * The words of a shell command as that shell would split them, good enough to find paths. Quotes ('...',
+ * "...") keep spaces inside a word; whitespace and ; & | ( ) < > end one; a `#` that starts a word begins a
+ * comment to the end of the line. The escape character is the shell's own: `\` in Bash (`QA\ Vault`), the
+ * backtick in PowerShell (`QA` Vault`, where `\` is a path separator); PowerShell's `<# ... #>` block
+ * comments are skipped. `--opt=value` also yields `value`.
  */
-function shellWords(cmd) {
+function shellWords(cmd, powershell = false) {
+  const esc = powershell ? '`' : '\\';
   const words = [];
   let w = '';
   let q = null;
@@ -609,12 +634,28 @@ function shellWords(cmd) {
   const end = () => { if (has) words.push(w); w = ''; has = false; };
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i];
-    if (q) {
-      if (c === q) q = null;
-      else if (q === '"' && c === '\\' && i + 1 < cmd.length && '"\\$`'.includes(cmd[i + 1])) w += cmd[++i];
+    if (q === "'") {
+      if (c === "'" && powershell && cmd[i + 1] === "'") { w += "'"; i++; } // '' inside '...' is a quote
+      else if (c === "'") q = null;
       else w += c;
+    } else if (q === '"') {
+      if (c === esc && i + 1 < cmd.length) {
+        const n = cmd[++i];
+        if (n !== '\n') w += powershell || '"\\$`'.includes(n) ? n : c + n;
+      } else if (c === '"') q = null;
+      else w += c;
+    } else if (c === esc && i + 1 < cmd.length) {
+      const n = cmd[++i];
+      if (n !== '\n') { w += n; has = true; } // an escaped space joins the word; escaped newline continues
     } else if (c === '"' || c === "'") { q = c; has = true; }
-    else if (/[\s;&|()<>]/.test(c)) end();
+    else if (powershell && c === '<' && cmd[i + 1] === '#') {
+      end();
+      const close = cmd.indexOf('#>', i + 2);
+      i = close === -1 ? cmd.length : close + 1;
+    } else if (c === '#' && !has) {
+      const nl = cmd.indexOf('\n', i);
+      i = nl === -1 ? cmd.length : nl;
+    } else if (/[\s;&|()<>]/.test(c) || (!powershell && c === '`')) end();
     else { w += c; has = true; }
   }
   end();
@@ -654,22 +695,35 @@ function holdoutNamed(tool, input, shell, holdout, cwd, home) {
   const hs = [...new Set(holdout.flatMap((h) => [h, canonicalPath(h)]).filter(Boolean).map(norm))].filter(Boolean);
   if (!hs.length) return false;
   const under = (p) => hs.some((h) => p === h || p.startsWith(`${h}/`));
+  // A path against a base folder, as the tool would take it. Windows applies `..` to the text and resolves a
+  // drive-relative path (C:src) against that drive's folder: path.resolve does both. POSIX keeps the text,
+  // and the file system's own resolution is compared below.
+  const against = (x, base) => (process.platform === 'win32' ? path.resolve(base, x) : `${base}${path.sep}${x}`);
+  // A UNC path (\\server\share) is compared as written only: resolving it would contact that server.
+  const unc = (x) => /^(\\\\|\/\/)/.test(x);
   const named = (w, base = cwd) => {
     let x = w;
     if (home && (x === '~' || x.startsWith('~/') || x.startsWith('~\\'))) x = `${home}${x.slice(1)}`;
+    if (unc(x)) return under(norm(x));
     if (!path.isAbsolute(x)) {
       if (!base) return under(norm(x));
-      x = `${base}${path.sep}${x}`;
+      x = against(x, base);
     }
+    if (under(norm(x))) return true;
     const c = canonicalPath(x);
-    return under(norm(x)) || (c !== null && under(norm(c)));
+    return c !== null && under(norm(c));
   };
   if ([input.file_path, input.notebook_path, input.path].some((p) => typeof p === 'string' && named(p))) return true;
-  if (tool === 'Glob' && typeof input.pattern === 'string' && named(input.pattern, typeof input.path === 'string' ? input.path : cwd)) return true;
+  if (tool === 'Glob' && typeof input.pattern === 'string') {
+    // The pattern is relative to the Glob's own folder, which is itself relative to the tool's folder.
+    const p = input.path;
+    const base = typeof p !== 'string' ? cwd : path.isAbsolute(p) || unc(p) || !cwd ? p : against(p, cwd);
+    if (named(input.pattern, base)) return true;
+  }
   if (shell && typeof input.command === 'string') {
     const text = norm(input.command);
     if (hs.some((h) => new RegExp(`${escapeRe(h)}(?=$|[/\\s"'\`;|&()<>*?,])`).test(text))) return true;
-    if (shellWords(input.command).some((w) => named(w))) return true;
+    if (shellWords(input.command, tool === 'PowerShell').some((w) => named(w))) return true;
   }
   return false;
 }
