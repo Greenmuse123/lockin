@@ -702,9 +702,36 @@ export function underlineLines(markdown) {
   let i = Math.max(1, frontMatterEnd(lines));
   const out = [];
   for (; i < lines.length; i++) {
-    if (/[^ \t]/.test(lines[i - 1]) && /^[\s>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*[\s>]*(?:=+|-+)[ \t]*$/.test(lines[i])) out.push(i);
+    if (/[^ \t]/.test(lines[i - 1]) && isUnderline(lines[i])) out.push(i);
   }
   return out;
+}
+
+/**
+ * True when a line reads /^[\s>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*[\s>]*(?:=+|-+)[ \t]*$/: a "=" or "-" run,
+ * after quote marks, blanks and list markers. Scanned once from each end (that expression's two overlapping
+ * blank classes backtrack quadratically on a long blank line).
+ */
+function isUnderline(line) {
+  const blank = (c) => c === ' ' || c === '\t';
+  const lead = (c) => c !== undefined && (/\s/.test(c) || c === '>');
+  let t = line.length;
+  while (t > 0 && blank(line[t - 1])) t--;
+  const c = line[t - 1];
+  if (c !== '=' && c !== '-') return false;
+  let r = t; // the final run of c starts at r
+  while (r > 0 && line[r - 1] === c) r--;
+  let w = r; // everything from w up to the run is quote marks and blanks
+  while (w > 0 && lead(line[w - 1])) w--;
+  let p = 0;
+  while (lead(line[p])) p++;
+  for (;;) {
+    if (p >= w) return true; // the rest is blanks and quote marks, then the run
+    const m = /^(?:[-*+]|\d{1,9}[.)])/.exec(line.slice(p, p + 11));
+    if (!m || !blank(line[p + m[0].length])) return false;
+    p += m[0].length;
+    while (blank(line[p])) p++;
+  }
 }
 
 export function section(markdown, name, { evidence = false } = {}) {

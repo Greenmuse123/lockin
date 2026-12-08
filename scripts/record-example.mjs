@@ -21,7 +21,11 @@ const file = (rel, content) => {
   fs.writeFileSync(path.join(repo, rel), content);
   md.push(`\n\`${rel}\`\n\`\`\`${rel.endsWith('.json') ? 'json' : rel.endsWith('.md') ? 'markdown' : 'js'}\n${content.trim()}\n\`\`\`\n`);
 };
-const sh = (label, args, extraEnv = {}) => {
+// The shown command is derived from the argv actually run (the package path shown as <lockin-checkout>), so a
+// transcript can never claim a command it did not run.
+const shown = (a) => { const v = a.split(pkg).join('<lockin-checkout>').split(path.sep).join('/'); return /[\s"']/.test(v) ? JSON.stringify(v) : v; };
+const sh = (args, extraEnv = {}, comment = '') => {
+  const label = `node ${args.map(shown).join(' ')}${comment ? `   # ${comment}` : ''}`;
   const r = spawnSync(process.execPath, args, { cwd: repo, env: { ...env, ...extraEnv }, encoding: 'utf8' });
   const out = redact(`${r.stdout}${r.stderr}`.trim());
   md.push(`\n\`\`\`console\n$ ${label}\n${out}\n[exit ${r.status}]\n\`\`\`\n`);
@@ -37,8 +41,8 @@ git('config', 'user.email', 'demo@example.com');
 git('config', 'user.name', 'demo');
 note('## Install');
 note('The public install is `npx github:Greenmuse123/lockin init`. This recording runs the same command from a local checkout of the package, so the output below is what that checkout printed, not a download from GitHub.');
-sh('node <lockin checkout>/bin/lockin.mjs init', [path.join(pkg, 'bin', 'lockin.mjs'), 'init']);
-sh('node factory/lockin.mjs hooks install --git', L('hooks', 'install', '--git'));
+sh([path.join(pkg, 'bin', 'lockin.mjs'), 'init']);
+sh(L('hooks', 'install', '--git'));
 note('This recording runs offline, so the two "models" are clearly labeled stub scripts (demo/builder.mjs, demo/verifier.mjs) wired in through the normal adapter config. In a real repo these are `claude -p`, `codex exec -`, or any CLI that reads a prompt on stdin.');
 const stub = (who) => `let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write('[${who} stub] received '+d.length+' bytes of scoped context\\n'));\n`;
 file('demo/builder.mjs', stub('builder'));
@@ -58,74 +62,74 @@ cfg.adapters = {
 cfg.roles = { griller: 'builder', planner: 'builder', builder: 'builder', verifier: 'verifier' };
 fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
 md.push('\n`factory/config.json` (adapters and roles)\n```json\n' + JSON.stringify({ adapters: cfg.adapters, roles: cfg.roles }, null, 2) + '\n```\n');
-sh('node factory/lockin.mjs new "greeting function"', L('new', 'greeting function'));
+sh(L('new', 'greeting function'));
 const rd = `factory/runs/${fs.readFileSync(path.join(repo, 'factory/runs/CURRENT'), 'utf8').trim()}`;
 const APPROVE = { LOCKIN_APPROVE_NONINTERACTIVE: '1', LOCKIN_APPROVER: 'demo-human' };
 
 note('## 01-grill: a gate that refuses vague work');
 file(`${rd}/01-grill/grill.md`, '# Grill: greeting\n## Intent\nA greet(name) helper for the CLI banner.\n## Decisions\n- D1: greet returns "Hello, `<name>`!". Why: matches the banner spec.\n## Open questions\n- Should an empty name throw?\n');
-sh('node factory/lockin.mjs gate', L('gate'));
+sh(L('gate'));
 note('The grill continues until the question is answered, and the answer becomes a decision:');
 file(`${rd}/01-grill/grill.md`, '# Grill: greeting\n## Intent\nA greet(name) helper for the CLI banner.\n## Decisions\n- D1: greet returns "Hello, `<name>`!". Why: matches the banner spec.\n- D2: an empty name returns "Hello, friend!". Why: the banner must never crash.\n## Open questions\nnone\n');
-sh('node factory/lockin.mjs gate', L('gate'));
-sh('node factory/lockin.mjs approve   # the human, in their terminal', L('approve'), APPROVE);
-sh('node factory/lockin.mjs gate', L('gate'));
+sh(L('gate'));
+sh(L('approve'), APPROVE, 'the human, in their terminal');
+sh(L('gate'));
 
 note('## 02-spec');
 file(`${rd}/02-spec/spec.md`, '# Spec: greeting\n## Problem\nThe banner has no greeting.\n## Goals\n- greet(name) for the banner\n## Non-goals\n- localization\n## Acceptance criteria\n- [ ] greet("Ada") returns "Hello, Ada!"\n- [ ] greet("") returns "Hello, friend!"\n');
-sh('node factory/lockin.mjs gate', L('gate'));
+sh(L('gate'));
 
 note('## 03-slice: commands are locked by the gate');
 file(`${rd}/03-slice/slices.json`, JSON.stringify({ slices: [
   { id: 'greet-name', title: 'greet a name', blocked_by: [], files: ['greet.mjs', 'greet.test.mjs'], acceptance: ['greet("Ada") returns "Hello, Ada!"'], verify: [['node', '--test', 'greet.test.mjs']] },
   { id: 'greet-empty', title: 'empty name fallback', blocked_by: ['greet-name'], files: ['greet.mjs', 'greet-empty.test.mjs'], acceptance: ['greet("") returns "Hello, friend!"'], verify: [['node', '--test', 'greet-empty.test.mjs']] },
 ] }, null, 2));
-sh('node factory/lockin.mjs gate', L('gate'));
+sh(L('gate'));
 
 note('## 04-build: RED, then GREEN, per slice');
 file('greet.test.mjs', "import test from 'node:test';\nimport assert from 'node:assert';\nimport { greet } from './greet.mjs';\ntest('greets by name', () => assert.strictEqual(greet('Ada'), 'Hello, Ada!'));\n");
 file('greet.mjs', 'export function greet(name) {\n  return "";\n}\n');
-sh('node factory/lockin.mjs verify --slice greet-name', L('verify', '--slice', 'greet-name'));
+sh(L('verify', '--slice', 'greet-name'));
 file('greet.mjs', 'export function greet(name) {\n  return `Hello, ${name}!`;\n}\n');
-sh('node factory/lockin.mjs verify --slice greet-name', L('verify', '--slice', 'greet-name'));
+sh(L('verify', '--slice', 'greet-name'));
 file('greet-empty.test.mjs', "import test from 'node:test';\nimport assert from 'node:assert';\nimport { greet } from './greet.mjs';\ntest('empty name falls back', () => assert.strictEqual(greet(''), 'Hello, friend!'));\n");
-sh('node factory/lockin.mjs verify --slice greet-empty', L('verify', '--slice', 'greet-empty'));
+sh(L('verify', '--slice', 'greet-empty'));
 file('greet.mjs', 'export function greet(name) {\n  return `Hello, ${name || "friend"}!`;\n}\n');
-sh('node factory/lockin.mjs verify --slice greet-empty', L('verify', '--slice', 'greet-empty'));
-sh('node factory/lockin.mjs status', L('status'));
-sh('node factory/lockin.mjs gate', L('gate'));
+sh(L('verify', '--slice', 'greet-empty'));
+sh(L('status'));
+sh(L('gate'));
 
 note('## 05-prove: an independent model, on the real artifact');
-const proof = sh('node factory/lockin.mjs prove', L('prove'));
+const proof = sh(L('prove'));
 const hash = proof.out.match(/proof ([0-9a-f]{64})/)[1];
 note('The verdict only counts after the verifier was actually dispatched on this proof:');
-sh('node factory/lockin.mjs dispatch verifier', L('dispatch', 'verifier'));
+sh(L('dispatch', 'verifier'));
 const real = execFileSync(process.execPath, ['-e', "import('./greet.mjs').then(m=>console.log(JSON.stringify([m.greet('Ada'), m.greet('')])))"], { cwd: repo }).toString().trim();
 file(`${rd}/05-prove/proof.md`, `# Proof\n- greet("Ada") -> ran \`node -e\` against greet.mjs: ${real}\n- greet("") -> same run, second value. Both criteria observed directly, not only via tests.\n`);
 file(`${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'demo/builder-stub', verifier_model: 'demo/builder-stub', notes: 'demo: same model on purpose' }, null, 2));
 note('A verifier on the builder\'s own model is rejected:');
-sh('node factory/lockin.mjs gate', L('gate'));
+sh(L('gate'));
 file(`${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'demo/builder-stub', verifier_model: 'demo/verifier-stub', notes: 'both criteria observed on the real module' }, null, 2));
-sh('node factory/lockin.mjs gate', L('gate'));
-sh('node factory/lockin.mjs approve   # the human', L('approve'), APPROVE);
-sh('node factory/lockin.mjs gate', L('gate'));
+sh(L('gate'));
+sh(L('approve'), APPROVE, 'the human');
+sh(L('gate'));
 
 note('## 06-ship: the pre-commit hook runs every check');
 git('add', '-A');
 git('commit', '-q', '-m', 'feat: greet');
 file(`${rd}/06-ship/ship.md`, `# Ship\nCommitted ${git('rev-parse', '--short', 'HEAD')}: greet(name) with empty-name fallback.\n`);
-sh('node factory/lockin.mjs gate', L('gate'));
+sh(L('gate'));
 
 note('## 07-retro: a correction becomes a check');
-sh('node factory/lockin.mjs learn no-only-tests --why "a focused test (.only) silently skipped the suite"', L('learn', 'no-only-tests', '--why', 'a focused test (.only) silently skipped the suite'));
+sh(L('learn', 'no-only-tests', '--why', 'a focused test (.only) silently skipped the suite'));
 fs.copyFileSync(path.join(repo, 'factory/checks/_example-no-only-tests.mjs'), path.join(repo, 'factory/checks/no-only-tests.mjs'));
 note('(implemented by filling in run() and both examples; here we reuse the shipped example)');
-sh('node factory/lockin.mjs check --self-test', L('check', '--self-test'));
+sh(L('check', '--self-test'));
 file(`${rd}/07-retro/retro.md`, '# Retro\n## Corrections\n- a focused test slipped into a branch -> check: no-only-tests\n');
-sh('node factory/lockin.mjs gate', L('gate'));
-sh('node factory/lockin.mjs status --all', L('status', '--all'));
+sh(L('gate'));
+sh(L('status', '--all'));
 
-const outFile = path.join(pkg, 'examples', 'hello-run', 'TRANSCRIPT.md');
+const outFile = process.env.LOCKIN_RECORD_OUT ? path.resolve(process.env.LOCKIN_RECORD_OUT) : path.join(pkg, 'examples', 'hello-run', 'TRANSCRIPT.md');
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, md.join('').replace(/\r\n/g, '\n'));
 fs.rmSync(repo, { recursive: true, force: true });

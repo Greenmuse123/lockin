@@ -54,6 +54,6 @@ test('R101-3: the whole retro gate stays linear on a long internal run of spaces
 test('R101-4: the transcript shows the command the recorder ran, and names npx as the public equivalent', () => {
   const t = fs.readFileSync(new URL('../examples/hello-run/TRANSCRIPT.md', import.meta.url), 'utf8');
   assert.doesNotMatch(t, /^\$ npx /m);
-  assert.match(t, /^\$ node <lockin checkout>\/bin\/lockin\.mjs init$/m);
+  assert.match(t, /^\$ node <lockin-checkout>\/bin\/lockin\.mjs init$/m);
   assert.match(t, /The public install is `npx github:Greenmuse123\/lockin init`/);
 });
