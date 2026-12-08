@@ -73,13 +73,15 @@ test('R5-5: independence and builder attribution hold against every plausible bu
   write(dir, 'factory/config.json', JSON.stringify(cfg, null, 2));
   const ledger = path.join(dir, rd, 'ledger.ndjson');
   appendEvent(ledger, { run: path.basename(rd), type: 'dispatch', role: 'builder', stage: '04-build', model: 'acme/alpha', code: 0 });
-  appendEvent(ledger, { run: path.basename(rd), type: 'dispatch', role: 'builder', model: 'acme/legacy', code: 0 }); // stage-less, as old versions wrote
+  appendEvent(ledger, { run: path.basename(rd), type: 'dispatch', role: 'builder', model: 'acme/legacy', code: 0 }); // stage-less, logged while 05 was open: not a build (R6-2)
   const hash = (await cli(dir, ['prove'])).out.match(/proof ([0-9a-f]{64})/)[1];
   write(dir, `${rd}/05-prove/proof.md`, '# Proof\n- looked\n');
   const verdict = (b, v) => write(dir, `${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: b, verifier_model: v }));
 
-  verdict('acme/alpha', 'acme/legacy'); // the external verifier also built part of it
-  assert.match((await cli(dir, ['gate'])).err, /independence: verifier "acme\/legacy" also built this run/);
+  verdict('acme/alpha', 'acme/alpha'); // the external verifier built it
+  assert.match((await cli(dir, ['gate'])).err, /independence: verifier "acme\/alpha" also built this run/);
+  verdict('acme/legacy', 'acme/beta'); // a record from after 04 is not a builder
+  assert.match((await cli(dir, ['gate'])).err, /builder_model "acme\/legacy" is not a model that was dispatched to build/);
   verdict('acme/alpha', 'acme/beta'); // honest: names the real 04 builder, not the later legacy record
   const g = await cli(dir, ['gate']);
   assert.equal(g.code, 3, g.err); // only human approval is left

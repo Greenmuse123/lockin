@@ -60,7 +60,35 @@ function fsTargetHex(buf) {
 /** Git's executable mode means the owner may execute (100755); group or other bits alone don't count. */
 const ownerExec = (mode) => Boolean(mode & 0o100);
 
-/** Whether `git add` would turn CRLF into LF for this path: its attributes, else core.autocrlf. */
+/**
+ * Git's own binary test for automatic line-ending conversion (convert.c gather_stats/convert_is_binary):
+ * a lone CR, a NUL, or too many non-printable bytes means git stores the bytes as they are.
+ */
+export function gitSeesBinary(bytes) {
+  let lonecr = 0, nul = 0, printable = 0, nonprintable = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const c = bytes[i];
+    if (c === 13) {
+      if (bytes[i + 1] === 10) i++;
+      else lonecr++;
+      continue;
+    }
+    if (c === 10) continue;
+    if (c === 127) nonprintable++;
+    else if (c < 32) {
+      if (c === 8 || c === 9 || c === 27 || c === 12) printable++;
+      else { if (c === 0) nul++; nonprintable++; }
+    } else printable++;
+  }
+  if (bytes.length && bytes[bytes.length - 1] === 26) nonprintable--; // a trailing EOF character doesn't count
+  return lonecr > 0 || nul > 0 || (printable >> 7) < nonprintable;
+}
+
+/**
+ * How `git add` treats CRLF for this path: 'text' (always converted: text, or eol without text),
+ * 'auto' (converted unless git's binary test says otherwise: text=auto, core.autocrlf true/input),
+ * or null (never: -text, binary, or no rule).
+ */
 function lineEndingRules(cwd, paths) {
   let autocrlf = 'false';
   try { autocrlf = git(cwd, ['config', 'core.autocrlf']).trim().toLowerCase(); } catch { /* unset */ }
@@ -77,10 +105,11 @@ function lineEndingRules(cwd, paths) {
   }
   return (p) => {
     const a = attrs.get(p) || {};
-    if (a.text === 'unset') return false; // -text, binary: stored exactly as is
-    if (a.text === 'set' || a.text === 'auto') return true;
-    if (a.eol && a.eol !== 'unspecified') return true; // eol implies text
-    return autocrlf === 'true' || autocrlf === 'input';
+    if (a.text === 'unset') return null; // -text, binary: stored exactly as is
+    if (a.text === 'set') return 'text';
+    if (a.text === 'auto') return 'auto';
+    if (a.eol && a.eol !== 'unspecified') return 'text'; // eol without text implies text
+    return autocrlf === 'true' || autocrlf === 'input' ? 'auto' : null;
   };
 }
 
@@ -115,6 +144,7 @@ function indexModes(cwd) {
 export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false } = {}) {
   const all = [...new Set([...DEFAULT_EXCLUDE, ...exclude])];
   const out = [];
+  const autoBinary = new Map(); // entry -> git's binary verdict for its bytes (CRLF files only)
   const formats = new Map(); // repo -> object format, or null outside git
   const formatOf = (repo) => {
     if (!formats.has(repo)) formats.set(repo, isRepo(path.join(root, repo)) ? objectFormat(path.join(root, repo)) : null);
@@ -144,7 +174,10 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
         const format = gitIds ? formatOf(repo) : null;
         if (format) {
           e.gitId = blobId(bytes, format);
-          if (bytes.includes('\r\n') && !bytes.includes(0)) e.gitIdLf = blobId(Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1'), format);
+          if (bytes.includes('\r\n')) {
+            e.gitIdLf = blobId(Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1'), format);
+            autoBinary.set(e, gitSeesBinary(bytes)); // decided from these same bytes, kept out of the manifest
+          }
         }
         out.push(e);
       }
@@ -160,11 +193,15 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
       const modes = indexModes(cwd);
       for (const e of files) e.exec = modes.get(under(repo, e.path)) === '100755';
     }
-    // The LF blob id is acceptable only where git itself would convert line endings (not for -text).
+    // The LF blob id is acceptable only where git itself would convert these bytes: never for -text,
+    // and under automatic detection only if git would not call them binary (a lone CR, a NUL, ...).
     const withLf = files.filter((e) => e.gitIdLf);
     if (withLf.length) {
-      const converts = lineEndingRules(cwd, withLf.map((e) => under(repo, e.path)));
-      for (const e of withLf) if (!converts(under(repo, e.path))) delete e.gitIdLf;
+      const rule = lineEndingRules(cwd, withLf.map((e) => under(repo, e.path)));
+      for (const e of withLf) {
+        const r = rule(under(repo, e.path));
+        if (!r || (r === 'auto' && autoBinary.get(e))) delete e.gitIdLf;
+      }
     }
   }
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

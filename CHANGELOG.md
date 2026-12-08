@@ -30,3 +30,9 @@ First public release.
 - Independence holds against every model that may have built the run, legacy records included.
 - `init --upgrade` replaces generated files that are still unchanged (the 05 contract, the default `fingerprintExclude`) and names the customized ones to merge by hand.
 - The guard protects the hooks folder git actually uses (`core.hooksPath`, inside the repo or not). A commented-out check is not counted as installed. Only the exact npm cmd-shim is unwrapped, and its own `node.exe` is honored.
+- CRLF content matches an LF commit only when git would convert those exact bytes: under automatic detection (`text=auto`, `core.autocrlf`) a file git calls binary (a lone CR, a NUL) must be committed as is.
+- Builders are every model dispatched while 04-build was open, across rewinds; legacy records get the stage that was open when they were logged.
+- A ledger lock is never broken automatically; a lock left by a crash is named so a person can remove it.
+- `check --staged` reads the index in bounded batches, refuses staged symlinks as evidence, and (like CI) fails when `CURRENT` names a run that is not there. Gates refuse artifacts that are symlinks.
+- `artifacts-intact` follows the 05 pass in effect, and names the recovery for a passed proof that predates sealed manifests.
+- A pre-commit hook that runs the check only conditionally is reported as unverified and left as is.

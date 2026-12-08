@@ -90,7 +90,7 @@ test('R3-7: only builder dispatches at 04-build count as the build for independe
     { type: 'dispatch', role: 'builder', stage: '04-build', model: 'acme/alpha' },
     { type: 'dispatch', role: 'builder', stage: '06-ship', model: 'acme/beta' },
   ];
-  const run = { evidence: () => events };
+  const run = { events };
   assert.equal(lastBuilderDispatch(run).model, 'acme/alpha');
 });
 

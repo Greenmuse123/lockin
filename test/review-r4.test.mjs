@@ -111,11 +111,13 @@ test('R4-5: check --staged fails when a passed artifact was never staged', async
 
 test('R4-6: builder dispatches recorded without a stage still count for independence', () => {
   const events = [
-    { type: 'dispatch', role: 'builder', model: 'acme/old' }, // written before dispatches carried a stage
+    { type: 'run_created' },
+    ...['01-grill', '02-spec', '03-slice'].map((stage) => ({ type: 'gate_pass', stage })),
+    { type: 'dispatch', role: 'builder', model: 'acme/old' }, // written before dispatches carried a stage, while 04 was open
     { type: 'dispatch', role: 'builder', stage: '04-build', model: 'acme/alpha' },
     { type: 'dispatch', role: 'builder', stage: '06-ship', model: 'acme/later' },
   ];
-  const run = { evidence: (id) => (id === '04-build' ? events : []) };
+  const run = { events };
   assert.deepEqual(builderDispatches(run).map((e) => e.model), ['acme/old', 'acme/alpha']);
 });
 

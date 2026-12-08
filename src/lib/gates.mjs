@@ -346,6 +346,13 @@ export async function validateStage(root, cfg, run) {
   const info = {};
   if (!run.stage) return { ok: false, failures: ['run is already done'], info };
   const ctx = { root, cfg, run, info, failures, fail: (m) => failures.push(m) };
+  // Evidence must be real files: a symlink would be hashed through its target here but as a path name
+  // wherever git stores it (a commit, the pre-commit check, a fresh clone).
+  for (const name of run.stage.artifacts) {
+    let st = null;
+    try { st = fs.lstatSync(artifactPath(run, run.stage.id, name)); } catch { /* missing: the validator says so */ }
+    if (st && !st.isFile()) failures.push(`${run.stage.id}/${name} must be a regular file, not a symlink or folder (copy the content in)`);
+  }
   await VALIDATORS[run.stage.id](ctx);
   return { ok: failures.length === 0, failures, info };
 }

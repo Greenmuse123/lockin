@@ -9,6 +9,8 @@ import { readLedger, verifyChain } from './ledger.mjs';
 import { factoryPath, ledgerStartProblem, listRuns, openRun, runsDir } from './factory.mjs';
 
 export const STUB_MARKER = 'LOCKIN_STUB';
+/** The most blob bytes `check --staged` reads from git at once (tests shrink it). */
+export const _staged = { batchBytes: 64 * 1024 * 1024 };
 
 function normalizeResult(r) {
   if (typeof r === 'boolean') return { ok: r, message: r ? 'ok' : 'failed' };
@@ -53,7 +55,11 @@ export function builtinChecks(cfg) {
       builtin: true,
       run(root) {
         const broken = [];
-        for (const id of listRuns(root)) {
+        const runs = listRuns(root);
+        // A committed CURRENT must name a run that is committed too, or a fresh clone has no current run.
+        const current = (readText(path.join(runsDir(root), 'CURRENT')) || '').trim();
+        if (current && !runs.includes(current)) broken.push(`CURRENT names run "${current}", which is not here (add its folder, or fix CURRENT)`);
+        for (const id of runs) {
           let events;
           try {
             events = readLedger(path.join(runsDir(root), id, 'ledger.ndjson'));
@@ -66,7 +72,7 @@ export function builtinChecks(cfg) {
           if (!res.ok) broken.push(`${id} (event ${res.index + 1})`);
           else if (start) broken.push(`${id} (${start})`);
         }
-        return { ok: broken.length === 0, message: broken.length ? `chain broken: ${broken.join(', ')}` : 'all ledgers verify' };
+        return { ok: broken.length === 0, message: broken.length ? `run evidence broken: ${broken.join(', ')}` : 'all ledgers verify' };
       },
     },
     {
@@ -80,8 +86,15 @@ export function builtinChecks(cfg) {
             const run = openRun(root, id);
             if (run.drift.length) drifted.push(`${id}: ${run.drift.join(', ')}`);
             // A passed 05 is only checkable at 06 (or later, from a fresh clone) with its sealed manifest.
-            const proof = run.evidence('05-prove').filter((e) => e.type === 'proof').pop();
-            if (proof && proof.manifest && run.events.some((e) => e.type === 'gate_pass' && e.stage === '05-prove')) {
+            // Only the 05 pass still in effect (after the latest rewind that reopened 05) counts, with
+            // the proof it passed on.
+            const ev = run.evidence('05-prove');
+            const passAt = ev.findLastIndex((e) => e.type === 'gate_pass' && e.stage === '05-prove');
+            const proof = passAt < 0 ? null : ev.slice(0, passAt).filter((e) => e.type === 'proof').pop();
+            const shipped = ev.slice(passAt + 1).some((e) => e.type === 'gate_pass' && e.stage === '06-ship');
+            if (proof && !proof.manifest && !shipped) {
+              drifted.push(`${id}: its passed proof predates sealed manifests, so 06 cannot verify a commit (lockin rewind 05-prove, then prove again)`);
+            } else if (proof && proof.manifest) {
               const text = readText(path.join(run.dir, proof.manifest));
               if (text === null) drifted.push(`${id}: proof manifest ${proof.manifest} is missing`);
               else if (sha256(text) !== proof.manifestHash) drifted.push(`${id}: proof manifest ${proof.manifest} was edited`);
@@ -117,7 +130,8 @@ export function stagedCheck() {
         differ = gitOut(['diff', '--name-only', '-z', '--', 'factory/runs']).split('\0').filter(Boolean);
         staged = gitOut(['ls-files', '-s', '-z', '--', 'factory/runs']).split('\0').filter(Boolean).map((rec) => {
           const tab = rec.indexOf('\t');
-          return { path: rec.slice(tab + 1), id: rec.slice(0, tab).split(' ')[1] };
+          const [mode, id] = rec.slice(0, tab).split(' ');
+          return { path: rec.slice(tab + 1), mode, id };
         });
       } catch {
         return { ok: false, message: 'could not read the git index (is this a git repository?)' };
@@ -127,23 +141,41 @@ export function stagedCheck() {
       // blobs (no checkout filters). A passed artifact or proof manifest that was never staged is missing
       // there, and that fails.
       const snap = fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-staged-'));
+      const problemsBefore = [];
       try {
-        if (staged.length) {
+        // Sizes first (small output), then the blobs in batches of bounded size, so accumulated
+        // evidence never outgrows one read.
+        const sizes = staged.length
+          ? gitOut(['cat-file', '--batch-check=%(objectsize)'], `${staged.map((s) => s.id).join('\n')}\n`).trim().split('\n').map(Number)
+          : [];
+        for (let i = 0; i < staged.length;) {
+          const batch = [];
+          let bytes = 0;
+          while (i < staged.length && (!batch.length || bytes + sizes[i] <= _staged.batchBytes)) {
+            batch.push(staged[i]);
+            bytes += sizes[i] + 128;
+            i++;
+          }
           const blobs = execFileSync('git', ['cat-file', '--batch'], {
-            cwd: root, input: `${staged.map((s) => s.id).join('\n')}\n`, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 512 * 1024 * 1024,
+            cwd: root, input: `${batch.map((s) => s.id).join('\n')}\n`, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: bytes + 1024 * 1024,
           });
           let at = 0;
-          for (const s of staged) {
+          for (const s of batch) {
             const nl = blobs.indexOf(0x0a, at);
             const size = Number(blobs.subarray(at, nl).toString().split(' ')[2]);
             const body = blobs.subarray(nl + 1, nl + 1 + size);
             at = nl + 1 + size + 1;
             const dest = path.join(snap, ...s.path.split('/'));
             fs.mkdirSync(path.dirname(dest), { recursive: true });
+            if (s.mode === '120000') {
+              // A staged symlink: evidence must be a real file, or the check would hash a path name.
+              problemsBefore.push(`${s.path} is staged as a symlink; run evidence must be regular files`);
+              continue;
+            }
             fs.writeFileSync(dest, body);
           }
         }
-        const problems = [];
+        const problems = [...problemsBefore];
         for (const c of builtinChecks({ budgets: {} }).filter((x) => x.id === 'ledgers-intact' || x.id === 'artifacts-intact')) {
           const r = normalizeResult(c.run(snap));
           if (!r.ok) problems.push(r.message);

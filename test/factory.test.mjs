@@ -190,7 +190,7 @@ test('hooks install refuses to clobber a foreign pre-commit hook', async () => {
   write(dir, '.git/hooks/pre-commit', '#!/bin/sh\nnpm run lint\n');
   const r = await cli(dir, ['hooks', 'install', '--git']);
   assert.equal(r.code, 1);
-  assert.match(r.err, /add this line/);
+  assert.match(r.err, /left as is\. Add this/);
   assert.equal(read(dir, '.git/hooks/pre-commit'), '#!/bin/sh\nnpm run lint\n');
 });
 

@@ -333,7 +333,7 @@ export async function doctor({ flags, io }) {
     const pre = gitHooksDir(root);
     const hook = pre && readText(path.join(pre, 'pre-commit'));
     const hookOk = Boolean(hook) && runsLockinCheck(hook) && hookRunnable(path.join(pre, 'pre-commit'));
-    const hookNote = !hook ? '' : !hookRunnable(path.join(pre, 'pre-commit')) ? ' (the hook file is not executable, so git skips it)' : hook !== PRE_COMMIT ? (hookOk ? ' (from your own hook)' : ' (your own hook; no top-level line runs it)') : '';
+    const hookNote = !hook ? '' : !hookRunnable(path.join(pre, 'pre-commit')) ? ' (the hook file is not executable, so git skips it)' : hook !== PRE_COMMIT ? (hookOk ? ' (from your own hook)' : ' (your own hook; unverified: no unconditional top-level line runs it)') : '';
     add(hookOk ? 'ok' : 'warn', `git pre-commit runs lockin check${hookNote}`, `${CLI} hooks install --git`);
     const settings = readJson(path.join(root, '.claude', 'settings.json'));
     add(hasHook(settings, 'PreToolUse', GUARD_HOOK, GUARD_MATCHER) ? 'ok' : 'warn', 'Claude Code guard hook installed as lockin writes it (matcher, onFailure: block; needs Claude Code 2.1.295+)', `${CLI} hooks install --claude (repairs an edited entry; or install the lockin plugin)`);
@@ -400,11 +400,15 @@ const isLockinHook = (h, hook) => h && h.command === hook.command && JSON.string
  * before any unconditional `exit`. Anything cleverer is reported as unverified, never as installed.
  */
 export function runsLockinCheck(text) {
+  // Only an unconditional top-level invocation counts. Once control flow appears (if, case, a loop, a
+  // function, a block, a continued line) whether a later line runs can't be read off the text, so the
+  // hook is reported as unverified rather than installed.
   for (const l of String(text).split(/\r?\n/)) {
     const t = l.trim();
     if (!t || t.startsWith('#')) continue;
-    if (/^(exec\s+)?node\s+["']?(\.\/)?factory\/lockin\.mjs["']?\s+check(\s|$)/.test(t)) return true;
+    if (/^(exec\s+)?node\s+["']?(\.\/)?factory\/lockin\.mjs["']?\s+check(\s|$)/.test(t)) return t === l && !/[{(]\s*$|\\$/.test(t);
     if (/^exit(\s|$)/.test(t)) return false; // nothing after this runs
+    if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)/.test(t)) return false;
   }
   return false;
 }
@@ -450,7 +454,8 @@ export async function hooks({ args, flags, io }) {
           code = 1;
         } else io.out(`git: ${file} is yours and already runs lockin check; left as is${/--staged/.test(existing) ? '' : ' (add --staged so it checks what is committed)'}`);
       } else if (!ours) {
-        io.err(`git: ${file} exists and is not lockin's; add this line to it yourself:\n  node factory/lockin.mjs check --staged || exit 1`);
+        const mentions = /lockin\.mjs["']?\s+check/.test(existing);
+        io.err(`git: ${file} exists and is not lockin's${mentions ? ' (it runs lockin check only conditionally, or after control flow, so it is unverified)' : ''}; left as is. Add this as an unconditional top-level line yourself:\n  node factory/lockin.mjs check --staged || exit 1`);
         code = 1;
       } else {
         writeText(file, PRE_COMMIT);

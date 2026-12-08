@@ -51,23 +51,25 @@ export function assertChain(file) {
   return events;
 }
 
+/** How long an append waits for another process's lock (tests shorten it). */
+export const _lock = { timeoutMs: 15000 };
+
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** Run fn while holding `<file>.lock`, so concurrent lockin processes append one at a time. */
 function withLock(file, fn) {
   const lock = `${file}.lock`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + _lock.timeoutMs;
   for (;;) {
     try {
       fs.closeSync(fs.openSync(lock, 'wx'));
       break;
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
-      try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > 60000) { fs.rmSync(lock, { force: true }); continue; } // left by a crash
-      } catch { continue; }
-      if (Date.now() > deadline) throw new LockinError(`ledger is locked by another lockin process: ${lock}`, 'E_LEDGER_LOCKED', 'wait for it, or delete the .lock file if no lockin process is running');
+      // Never break a lock automatically: its owner may only be suspended or slow, and two writers
+      // would then chain onto the same predecessor. A lock left by a crash is removed by a person.
+      if (Date.now() > deadline) throw new LockinError(`ledger is locked by another lockin process: ${lock}`, 'E_LEDGER_LOCKED', `wait for it; if no lockin process is running (a crash left it), delete ${lock}`);
       sleep(25);
     }
   }

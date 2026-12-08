@@ -245,13 +245,25 @@ export function assertNoDrift(run) {
   }
 }
 
+/** The stage that was open when each event was logged, replayed from gate passes and rewinds. */
+export function stagesAtEvents(events) {
+  const passed = new Set();
+  return events.map((e) => {
+    const open = (STAGES.find((s) => !passed.has(s.id)) || { id: DONE }).id;
+    if (e.type === 'gate_pass') passed.add(e.stage);
+    if (e.type === 'rewind') for (const s of STAGES) if (s.id >= e.to) passed.delete(s.id);
+    return open;
+  });
+}
+
 /**
- * Builder dispatches that may have produced the code in play, since the latest rewind that reopened
- * 04-build. Dispatches recorded before lockin logged a stage (no `stage` field) are ambiguous, so they
- * count: independence then holds against every model that might have built it.
+ * Every builder dispatch in the run's whole history. A rewind does not erase authorship: code an
+ * earlier builder wrote may still be in place, so independence holds against every model that built
+ * any of it. Records from before lockin logged a stage get the stage that was open when they ran.
  */
 export function builderDispatches(run) {
-  return run.evidence('04-build').filter((e) => e.type === 'dispatch' && e.role === 'builder' && (e.stage === '04-build' || e.stage === undefined));
+  const at = stagesAtEvents(run.events);
+  return run.events.filter((e, i) => e.type === 'dispatch' && e.role === 'builder' && (e.stage ?? at[i]) === '04-build');
 }
 
 export function lastBuilderDispatch(run) {
