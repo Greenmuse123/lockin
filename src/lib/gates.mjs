@@ -268,8 +268,7 @@ function emphasisMarks(out, kinds) {
 
 /** The addresses of the autolinks inlineScan recognizes (never an autolink-shaped code span). */
 function autolinkAddresses(item) {
-  const { out, kinds } = visibleScan(item);
-  return out.split('').reduce((acc, ch, j) => { if (kinds[j] === 'a') { if (kinds[j - 1] === 'a') acc[acc.length - 1] += ch; else acc.push(ch); } return acc; }, []);
+  return visibleScan(item).autolinks;
 }
 
 /**
@@ -349,7 +348,7 @@ function onlyOnce(md, file, names, fail) {
       fail(`${file}:${i + 1}: a link in a governed document is plain: [text](address), with no title, no nested brackets, and no space, quote, bracket, parenthesis or control character in the address; a label holds no autolink, and beside a link a bracket or backtick sits only inside a complete code span`);
     } else if (scan.tags.length) {
       fail(`${file}:${i + 1}: inline HTML is not supported in a governed document; write plain Markdown (show a tag in a code span)`);
-    } else if ((/\]\(/.test(l) || AUTOLINK.test(l)) && /<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)/.test(l)) { // raw: link syntax decides what is HTML
+    } else if ((/\]\(/.test(l) || AUTOLINK.test(l)) && /<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)/.test(scan.skel)) { // on the skeleton: a tag shown in a code span is text, a tag in a link's raw slice is not
       fail(`${file}:${i + 1}: a link and inline HTML on one line are not supported (link syntax can turn HTML into a title, or a title into HTML); put them on separate lines`);
     } else if (/!\[/.test(l)) { // raw: a backtick in a link title is not a code span
       fail(`${file}:${i + 1}: an image is not supported in a governed document (its description is not text a reader sees); describe it in words`);
@@ -571,7 +570,7 @@ const VALIDATORS = {
     const body = section(md, 'Corrections', { evidence: true });
     if (body === null) return fail('retro.md needs a "## Corrections" section (each item ends in "check: <id>" or "prose: <why>", or write "none")');
     if (!/[^ \t\n]/.test(body)) return fail('"## Corrections" is empty: list each correction, or write "none"');
-    const isNone = /^none\.?$/i.test(body.replace(/^[ \t\n]+|[ \t\n]+$/g, ''));
+    const isNone = /^[ \t\n]*none\.?[ \t\n]*$/i.test(body); // anchored on the whole body: linear
     const lines = isNone ? [] : listLines(body);
     const stray = lines.filter((x) => x.item === null);
     if (stray.length) fail(`"## Corrections" must be a list or exactly "none" (any case, optional period); stray text: "${stray[0].raw}"`);

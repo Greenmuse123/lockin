@@ -496,6 +496,7 @@ export function inlineScan(s) {
   let kinds = '';
   let skel = '';
   const tags = [];
+  const autolinks = []; // each recognized autolink address, as its own token
   let open = false;
   let openTag = false;
   let openCode = false;
@@ -509,7 +510,7 @@ export function inlineScan(s) {
     if (s[i] === '<') {
       AUTOLINK_AT.lastIndex = i;
       const a = AUTOLINK_AT.exec(s);
-      if (a) { const addr = a[0].slice(1, -1); out += addr; plain += addr; kinds += 'a'.repeat(addr.length); skel += '\u0001'; i += a[0].length; continue; } // an autolink shows its address
+      if (a) { const addr = a[0].slice(1, -1); autolinks.push(addr); out += addr; plain += addr; kinds += 'a'.repeat(addr.length); skel += '\u0001'; i += a[0].length; continue; } // an autolink shows its address
       TAG_AT.lastIndex = i;
       const t = TAG_AT.exec(s);
       if (t) { tags.push(t[0]); plain += ' '; skel += ' '; i += t[0].length; continue; } // a tag separates plain segments
@@ -548,7 +549,7 @@ export function inlineScan(s) {
     text(s[i++]);
   }
   if (linkMarks.size) kinds = [...kinds].map((k, j) => (linkMarks.has(j) ? 'l' : k)).join('');
-  return { out, plain, kinds, skel, tags, open: open || brackets > 0, openTag, openCode };
+  return { out, plain, kinds, skel, tags, autolinks, open: open || brackets > 0, openTag, openCode };
 }
 
 /** Where a code span whose opening run of n backticks ends at j closes (the start of the closing run), or -1. */
@@ -717,7 +718,10 @@ export function section(markdown, name, { evidence = false } = {}) {
   // still end the block above them); blank lines at either end are dropped, but the first line keeps its
   // indentation (four spaces make it code, not a list item).
   const body = lines.slice(start, end).map((l, j) => (evidence && (delims.has(start + j) || indented.has(start + j)) ? '' : l));
-  return body.join('\n').replace(/^(?:[ \t]*\n)+/, '').replace(/[ \t\n]+$/, '').replace(/^[ \t]+$/, '');
+  const text = body.join('\n').replace(/^(?:[ \t]*\n)+/, '');
+  let e = text.length; // trailing blanks found by one backward scan (a trailing regular expression retries per run: quadratic)
+  while (e > 0 && (text[e - 1] === ' ' || text[e - 1] === '\t' || text[e - 1] === '\n')) e--;
+  return text.slice(0, e).replace(/^[ \t]+$/, '');
 }
 
 /**

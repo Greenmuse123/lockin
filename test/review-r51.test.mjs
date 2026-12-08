@@ -35,9 +35,11 @@ async function passingProof(dir, rd) {
 test('R51-1: a slice program that is gone on a repeat prove records a failed proof', async () => {
   // A program outside the repo, named by absolute path: present for the first proof, gone for the second.
   const tool = path.join(tmpDir(), WIN ? 'tool.exe' : 'tool');
-  try { fs.linkSync(process.execPath, tool); } catch { fs.copyFileSync(process.execPath, tool); }
+  // A copy on Windows: a hard link shares the running node.exe's file, which Windows will not delete (EPERM).
+  if (WIN) fs.copyFileSync(process.execPath, tool);
+  else try { fs.linkSync(process.execPath, tool); } catch { fs.copyFileSync(process.execPath, tool); }
   const { dir, rd } = await proven([[tool, '--version']]);
-  fs.rmSync(tool, { maxRetries: 20, retryDelay: 250 }); // Windows may hold a just-run exe briefly (EPERM)
+  fs.rmSync(tool, { maxRetries: 10, retryDelay: 200 }); // a just-run copy may be held briefly (antivirus)
   const again = await cli(dir, ['prove']);
   assert.equal(again.code, 1);
   const last = events(dir, rd).filter((e) => e.type === 'proof').pop();
