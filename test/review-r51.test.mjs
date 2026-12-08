@@ -37,7 +37,7 @@ test('R51-1: a slice program that is gone on a repeat prove records a failed pro
   const tool = path.join(tmpDir(), WIN ? 'tool.exe' : 'tool');
   try { fs.linkSync(process.execPath, tool); } catch { fs.copyFileSync(process.execPath, tool); }
   const { dir, rd } = await proven([[tool, '--version']]);
-  fs.rmSync(tool);
+  fs.rmSync(tool, { maxRetries: 20, retryDelay: 250 }); // Windows may hold a just-run exe briefly (EPERM)
   const again = await cli(dir, ['prove']);
   assert.equal(again.code, 1);
   const last = events(dir, rd).filter((e) => e.type === 'proof').pop();

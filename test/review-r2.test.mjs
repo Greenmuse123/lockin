@@ -191,10 +191,14 @@ test('R2-8: only real npm shims are unwrapped; wrappers with fixed flags keep cm
   assert.deepEqual(unwrapNpmShim(npm), { script: expected, node: null });
   assert.equal(unwrapNpmShim(fixed), null);
   assert.equal(unwrapNpmShim(plain), null);
+  // Simulated Windows: give PATH a node.exe even where the real host's node has no extension (Linux, macOS).
+  const bin = tmpDir();
+  write(bin, 'node.exe', '');
+  const env = { ...process.env, PATH: bin, Path: bin, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
   const saved = _platform.win32;
   _platform.win32 = true;
   try {
-    const p = planSpawn([npm, 'a prompt with spaces & ampersands']);
+    const p = planSpawn([npm, 'a prompt with spaces & ampersands'], env, dir);
     assert.deepEqual(p.args, [expected, 'a prompt with spaces & ampersands']);
     assert.match(path.basename(p.file), /^node(\.exe)?$/i);
     assert.equal(planSpawn([fixed, 'exec']).verbatim, true);

@@ -173,10 +173,12 @@ test('R3-13: hooks install keeps the owner\'s pre-commit, replaces only hooks lo
   const file = path.join(dir, '.git', 'hooks', 'pre-commit');
   const mine = '#!/bin/sh\nnpm run lint || exit 1\nnode factory/lockin.mjs check --staged || exit 1\n';
   fs.writeFileSync(file, mine);
+  fs.chmodSync(file, 0o755); // git skips a hook without the exec bit on POSIX, and lockin says so
   let r = await cli(dir, ['hooks', 'install', '--git']);
   assert.equal(r.code, 0);
   assert.equal(fs.readFileSync(file, 'utf8'), mine, 'the owner hook is untouched');
   fs.writeFileSync(file, '#!/bin/sh\n# mentions lockin but runs something else\nnpm test\n');
+  fs.chmodSync(file, 0o755);
   r = await cli(dir, ['hooks', 'install', '--git']);
   assert.equal(r.code, 1);
   assert.match(r.err, /check --staged \|\| exit 1/);
