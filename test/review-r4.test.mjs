@@ -123,11 +123,17 @@ test('R4-6: builder dispatches recorded without a stage still count for independ
 
 const OLD_05_LINE = '1. `node factory/lockin.mjs prove` re-runs every slice and fingerprints the tree. Note the proof hash it prints.';
 
+// The 05 contract as those versions shipped it: the old first rule, and the gate sentence before it gained
+// a note on single-adapter mode (R29-6).
+const asShipped = (current) => current
+  .replace(' (unless `independence` is off in `factory/config.json`, as `init --adapters` with one adapter sets it)', '')
+  .replace(/^1\. .*$/m, OLD_05_LINE);
+
 test('R4-7: init --upgrade migrates unchanged generated defaults and keeps customizations', async () => {
   const dir = await repo();
   const contract = 'factory/stages/05-prove/CONTEXT.md';
   const current = read(dir, contract);
-  const old = current.replace(/^1\. .*$/m, OLD_05_LINE);
+  const old = asShipped(current);
   assert.ok(old !== current);
   write(dir, contract, old);
   const cfg = JSON.parse(read(dir, 'factory/config.json'));
@@ -147,7 +153,7 @@ test('R4-7: init --upgrade migrates unchanged generated defaults and keeps custo
 test('R4-7b: the old contract text is one lockin actually shipped', () => {
   // Guards R4-7 against testing a made-up file: this is the hash recorded for the c642608 template.
   const current = fs.readFileSync(new URL('../template/factory/stages/05-prove/CONTEXT.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  const old = current.replace(/^1\. .*$/m, OLD_05_LINE);
+  const old = asShipped(current);
   assert.ok(['0fccc7dd97ae7fcbe24e93630bf1eb8f8d74462725006ac277be6d3f73f49627', 'c8f695efa10efafa73faf938dfc6cb40a9c6156f86489b378418310d8be52514'].includes(sha256(old)));
 });
 

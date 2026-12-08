@@ -19,7 +19,7 @@ This repo builds software through a seven-stage factory in `factory/`. Every sta
 | 02-spec | `spec.md` | Problem, Goals, Non-goals, checkbox acceptance criteria |
 | 03-slice | `slices.json` | vertical slices, each with argv `verify` commands, no cycles |
 | 04-build | code + tests | every slice RED then GREEN, and green right now |
-| 05-prove | `proof.md`, `verdict.json` | fresh `prove`, SHIP verdict from an independent model, **human approve** |
+| 05-prove | `proof.md`, `verdict.json` | fresh `prove`, SHIP verdict from an independent model (unless `independence` is off, as with a single adapter), **human approve** |
 | 06-ship | `ship.md` | commit SHA or PR URL, all checks pass |
 | 07-retro | `retro.md` | each correction maps to a passing check (or one justified prose lesson) |
 

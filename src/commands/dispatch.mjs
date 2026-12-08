@@ -51,6 +51,9 @@ export async function dispatch({ args, flags, io }) {
     return 0;
   }
   io.err(`[lockin] dispatch ${role} -> ${adapter.model} (${argv.join(' ')}), ${ctx.bytes} bytes of context`);
+  // Logged before the adapter sees the prompt: a builder that is interrupted (and never reaches the record
+  // below) has still touched the code, and independence holds against it.
+  run.log({ type: 'dispatch_start', stage: run.stageId, role, adapter: adapterName, model: adapter.model, slice: flags.slice || null });
   const r = await runArgv(argv, { cwd: root, input: prompt, timeoutSec: cfg.dispatchTimeoutSec, env: scrubEnv(io.env), tee: { stdout: io.stdout, stderr: io.stderr } });
   const n = run.events.filter((e) => e.type === 'dispatch').length + 1;
   // Unique per dispatch, so two dispatches running at once never overwrite each other's transcript.

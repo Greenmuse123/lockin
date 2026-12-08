@@ -89,6 +89,7 @@ const GENERATED_BEFORE = {
   'factory/stages/05-prove/CONTEXT.md': [
     '0fccc7dd97ae7fcbe24e93630bf1eb8f8d74462725006ac277be6d3f73f49627',
     'c8f695efa10efafa73faf938dfc6cb40a9c6156f86489b378418310d8be52514',
+    'fedae48fdb72c2bca941657b286b92026ae148d27acddf353f2fd2871a271810',
   ],
   'factory/stages/03-slice/CONTEXT.md': [
     '5e64e971bdd3ee49c80b25d195be190223a9d8c770365b4181d983ac4a65b727',
@@ -399,7 +400,7 @@ export async function doctor({ flags, io }) {
 
 function gitHooksDir(root) {
   try {
-    const out = execFileSync('git', ['rev-parse', '--git-path', 'hooks'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    const out = execFileSync('git', ['rev-parse', '--git-path', 'hooks'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\n$/, ''); // a path may start or end with a space
     return path.resolve(root, out);
   } catch {
     return null;
@@ -415,7 +416,7 @@ function otherGitTop(root) {
   let top;
   try {
     // Only git's line ending is removed: a folder name may end in a space.
-    top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\r?\n$/, '');
+    top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\n$/, '');
   } catch {
     return 'a folder git could not report';
   }

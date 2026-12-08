@@ -137,14 +137,23 @@ function bounded(buf) {
 }
 
 // Process groups of the runs in progress (POSIX). They are not in lockin's own group, so a Ctrl-C at the
-// terminal does not reach them: lockin forwards SIGINT/SIGTERM/SIGHUP to each, then exits as interrupted.
+// terminal does not reach them: lockin forwards SIGINT/SIGTERM/SIGHUP to each, waits a bounded grace period,
+// kills whatever is left of those groups (a worker may catch the signal and keep going), then exits as
+// interrupted.
 const running = new Set();
 const EXIT_SIGNALS = { SIGINT: 2, SIGTERM: 15, SIGHUP: 1 };
+const SHUTDOWN_GRACE_MS = 2000;
+let stopping = false;
 function forward(sig) {
-  for (const pid of running) {
-    try { process.kill(-pid, sig); } catch { /* already gone */ }
-  }
-  process.exit(128 + EXIT_SIGNALS[sig]);
+  if (stopping) return;
+  stopping = true;
+  const status = 128 + EXIT_SIGNALS[sig];
+  // Whatever else ends the process meanwhile, it ends as interrupted.
+  process.on('exit', () => { process.exitCode = status; });
+  const groups = [...running];
+  const each = (s) => { for (const pid of groups) { try { process.kill(-pid, s); } catch { /* already gone */ } } };
+  each(sig);
+  setTimeout(() => { each('SIGKILL'); process.exit(status); }, SHUTDOWN_GRACE_MS);
 }
 function track(pid) {
   if (!running.size) for (const sig of Object.keys(EXIT_SIGNALS)) process.on(sig, forward);

@@ -27,4 +27,4 @@ You are not the builder. Assume nothing the builder said is true.
 ```
 
 ## Gate
-The latest proof passed and matches the current tree. The verifier was dispatched after it and its LOCKIN_VERDICT line said SHIP for that proof. `verdict.json` agrees. The two models differ. **Human approval.**
+The latest proof passed and matches the current tree. The verifier was dispatched after it and its LOCKIN_VERDICT line said SHIP for that proof. `verdict.json` agrees. The two models differ (unless `independence` is off in `factory/config.json`, as `init --adapters` with one adapter sets it). **Human approval.**

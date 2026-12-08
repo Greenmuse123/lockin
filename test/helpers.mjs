@@ -171,3 +171,41 @@ export async function advanceTo(dir, stageId) {
   }
   return rd;
 }
+
+// ---------- process-group fixtures (POSIX) ----------
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * A runner that starts a worker and waits forever. The worker writes worker.pid, then a heartbeat
+ * (worker.beat) every 100 ms; `stubborn` makes it ignore SIGINT and SIGTERM. `opts` is the worker's spawn
+ * options, as source text.
+ */
+export function workerRunner(dir, opts, { stubborn = false } = {}) {
+  const worker = `const fs=require('fs');${stubborn ? "process.on('SIGINT',()=>{});process.on('SIGTERM',()=>{});" : ''}fs.writeFileSync('worker.pid',String(process.pid));setInterval(()=>fs.writeFileSync('worker.beat',String(Date.now())),100);`;
+  write(dir, 'runner.mjs', `import { spawn } from 'node:child_process';\nspawn(process.execPath, ['-e', ${JSON.stringify(worker)}], ${opts});\nsetInterval(() => {}, 1000);\n`);
+}
+
+/** The worker's pid once it has written it. */
+export async function workerPid(dir, ms = 10000) {
+  const file = path.join(dir, 'worker.pid');
+  for (const t = Date.now(); Date.now() - t < ms; await sleep(50)) {
+    const s = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    if (s) return Number(s);
+  }
+  throw new Error('the worker never started');
+}
+
+/** True when the worker's heartbeat has stopped (a zombie writes nothing, so this never mistakes one for alive). */
+export async function workerStopped(dir) {
+  const file = path.join(dir, 'worker.beat');
+  await sleep(300);
+  const a = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  await sleep(600);
+  const b = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  return a === b;
+}
+
+export function killWorker(pid) {
+  try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+}
