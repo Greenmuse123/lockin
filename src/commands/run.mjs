@@ -244,7 +244,15 @@ export async function prove({ flags, io }) {
   // The candidate is fixed BEFORE verification. If a slice rewrites part of it (a build step that an
   // earlier slice already tested), no slice can be said to have passed the tree that would be certified.
   const gitIds = fs.existsSync(path.join(root, '.git'));
-  const before = treeFingerprint(root, cfg.fingerprintExclude, { gitIds });
+  // A tree the proof cannot cover (a FIFO or socket, an unreadable folder) is a FAILED proof in the ledger,
+  // so an earlier passing proof can't count again once the tree looks the same.
+  const failProof = (e, slices) => {
+    const rec = run.log({ type: 'proof', ok: false, error: e.message, slices });
+    io.err(`proof ${rec.hash} FAILED: ${e.message}${e.fix ? `\n  fix: ${e.fix}` : ''}`);
+    return 1;
+  };
+  let before;
+  try { before = treeFingerprint(root, cfg.fingerprintExclude, { gitIds }); } catch (e) { return failProof(e, []); }
   for (const s of orderSlices(locked.slices)) {
     const r = await runSliceVerify(root, cfg, s);
     printResults(io, `slice ${s.id}`, r);
@@ -296,7 +304,8 @@ export async function prove({ flags, io }) {
       }
     }
   }
-  const fp = treeFingerprint(root, cfg.fingerprintExclude, { gitIds });
+  let fp;
+  try { fp = treeFingerprint(root, cfg.fingerprintExclude, { gitIds }); } catch (e) { return failProof(e, summary); }
   let changed = null;
   if (fp.hash !== before.hash) {
     const was = new Map(before.entries.map((e) => [e.path, JSON.stringify(e)]));

@@ -42,7 +42,9 @@ test('R49-1: a run folder that can be searched but not listed still skips a cros
   fs.chmodSync(path.join(dir, rd), 0o311); // search, no listing
   t.after(() => fs.chmodSync(path.join(dir, rd), 0o755));
   const r = await cli(dir, ['dispatch', 'planner']);
-  assert.doesNotMatch(prompt(dir), /RELEASE-POLICY/, r.err);
+  assert.equal(r.code, 0, r.err);
+  assert.match(prompt(dir), /quick-lane run/, 'a prompt was produced');
+  assert.doesNotMatch(prompt(dir), /RELEASE-POLICY/);
 });
 
 test('R49-2: a dangling child of a required folder, reached through a stage link, is named', async () => {

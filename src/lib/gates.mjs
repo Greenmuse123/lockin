@@ -186,10 +186,12 @@ const VALIDATORS = {
     const open = section(md, 'Open questions');
     if (open === null) fail('grill.md needs a "## Open questions" section (write "none" when resolved)');
     else {
-      const items = listItems(open).filter((i) => !/^none\.?$/i.test(i));
-      const bare = open.trim().toLowerCase().replace(/\.$/, '');
+      // The whole section counts: every non-blank line is "none" (bare or as a list item), else it is open.
+      const NONE = /^none\.?$/i;
+      const items = listItems(open).filter((i) => !NONE.test(i));
+      const stray = open.split('\n').map((l) => l.trim()).filter((l) => l && !/^(?:[-*+]|\d+[.)])(\s|$)/.test(l) && !NONE.test(l));
       if (items.length) fail(`${items.length} open question(s) remain; keep grilling until the design tree is resolved`);
-      else if (bare && bare !== 'none' && !listItems(open).length) fail('"## Open questions" must be empty or say "none"');
+      if (stray.length) fail(`"## Open questions" must be empty or say "none" (it also holds: ${stray[0].slice(0, 80)})`);
     }
     noPlaceholders(md, 'grill.md', fail);
   },
@@ -262,8 +264,9 @@ const VALIDATORS = {
     if (!hidden && cfg.holdout) fail('config "holdout" is on, but this run committed no hidden scenarios at 03-slice; rewind 03-slice so the gate commits to them, then build and prove again');
     if (hidden && hidden.format !== HOLDOUT_FORMAT) fail('the hidden-scenario commitment of this run predates exact-byte hashing; rewind 03-slice to commit to them again, then prove again');
     if (hidden && (!proof.holdout || proof.holdout.hash !== hidden.hash)) fail('the latest proof did not run the hidden scenarios committed at 03-slice (set LOCKIN_HOLDOUT to their folder and prove again)');
-    const now = treeFingerprint(root, cfg.fingerprintExclude);
-    if (now.hash !== proof.fingerprint) fail('the working tree changed after the latest proof; re-run lockin prove');
+    let now = null;
+    try { now = treeFingerprint(root, cfg.fingerprintExclude); } catch (e) { fail(e.fix ? `${e.message} (${e.fix})` : e.message); } // recorded as a gate failure
+    if (now && now.hash !== proof.fingerprint) fail('the working tree changed after the latest proof; re-run lockin prove');
     const verdict = readJson(artifactPath(run, '05-prove', 'verdict.json'));
     if (!verdict) return fail('05-prove/verdict.json missing (written by the verifier)');
     if (verdict.verdict !== 'SHIP') fail(`verdict is "${verdict.verdict}", not "SHIP"`);
@@ -308,7 +311,9 @@ const VALIDATORS = {
     noPlaceholders(md, 'ship.md', fail);
     const proof = run.evidence('05-prove').filter((e) => e.type === 'proof').pop();
     if (!proof || !proof.ok) return fail('no passing proof in this run');
-    if (treeFingerprint(root, cfg.fingerprintExclude).hash !== proof.fingerprint) {
+    let now = null;
+    try { now = treeFingerprint(root, cfg.fingerprintExclude); } catch (e) { return fail(e.fix ? `${e.message} (${e.fix})` : e.message); }
+    if (now.hash !== proof.fingerprint) {
       fail('the code changed after it was proven; what ships must be what was proven (lockin rewind 05-prove, then prove again)');
     }
     const sha = shippedCommit(root, md);
