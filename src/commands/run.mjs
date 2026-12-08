@@ -251,6 +251,7 @@ export async function prove({ flags, io }) {
     io.err(`proof ${rec.hash} FAILED: ${e.message}${e.fix ? `\n  fix: ${e.fix}` : ''}`);
     return 1;
   };
+  run.log({ type: 'proof_started' }); // gate 05 refuses an earlier proof until this attempt records a result
   let before;
   try { before = treeFingerprint(root, cfg.fingerprintExclude, { gitIds }); } catch (e) { return failProof(e, []); }
   // Anything that stops the attempt after this point (a slice program missing from PATH, a refused manifest
@@ -322,8 +323,8 @@ export async function prove({ flags, io }) {
     const manifestText = JSON.stringify(fp.entries);
     const manifestRel = `proofs/${fp.hash}.json`;
     writeText(manifestFile(run, manifestRel), manifestText); // never through a linked proofs folder or file
-    logged = true;
     const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, manifest: manifestRel, manifestHash: sha256(manifestText), slices: summary, ...(holdout ? { holdout } : {}), ...(changed ? { changedDuringProof: changed.slice(0, 50) } : {}) });
+    logged = true; // set only once the append returned: an error after it keeps the recorded result
     io.out(`proof ${rec.hash} ${ok ? 'PASSED' : 'FAILED'} over ${fp.files} files`);
     if (ok) io.out(`next: ${CLI} dispatch verifier. It inspects the real behavior against THIS proof (it must not run prove again), prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "${rec.hash}"`);
     return ok ? 0 : 1;

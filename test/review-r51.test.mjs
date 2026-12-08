@@ -84,13 +84,17 @@ test('R51-4: a FIFO a slice leaves behind fails that proof, keeps the slice resu
   // The test makes a FIFO only when asked, so the first proof passes and the second leaves one behind.
   write(dir, 'greet.test.mjs', `${TEST_SRC}import { execFileSync } from 'node:child_process';\nif (process.env.LEAVE_FIFO) execFileSync('mkfifo', ['events.fifo']);\n`);
   await passingProof(dir, rd);
-  const again = await cli(dir, ['prove'], { env: { LEAVE_FIFO: '1' } });
+  // Slices inherit this process's environment, not the CLI's io.env.
+  process.env.LEAVE_FIFO = '1';
+  let again;
+  try { again = await cli(dir, ['prove']); } finally { delete process.env.LEAVE_FIFO; }
   assert.equal(again.code, 1);
   const last = events(dir, rd).filter((e) => e.type === 'proof').pop();
   assert.equal(last.ok, false);
   assert.match(last.error, /events\.fifo is not a file, folder or link/);
   assert.equal(last.slices.length, 1);
   assert.equal(last.slices[0].slice, 'greet');
+  assert.equal(last.slices[0].ok, true, 'the slice itself passed');
   fs.rmSync(path.join(dir, 'events.fifo'));
   const g = await cli(dir, ['gate']);
   assert.equal(g.code, 1);

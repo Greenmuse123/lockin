@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { insideRoot, listItems, placeholders, readJson, readText, section, sha256 } from './core.mjs';
+import { insideRoot, listItems, placeholders, readJson, readText, section, sectionCount, sha256 } from './core.mjs';
 import { builderDispatches, bundleHash, lastBuilderDispatch, normalizeModel, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -175,6 +175,14 @@ export function shippedCommit(root, md) {
 
 // ---------- per-stage validators ----------
 
+/** A governed section appears at most once: a second copy would be read by a person but not by the gate. */
+function onlyOnce(md, file, names, fail) {
+  for (const n of names) {
+    const c = sectionCount(md, n);
+    if (c > 1) fail(`${file} has ${c} "## ${n}" sections; keep one`);
+  }
+}
+
 const VALIDATORS = {
   async '01-grill'(ctx) {
     const { run, fail } = ctx;
@@ -184,8 +192,7 @@ const VALIDATORS = {
     const decisions = listItems(section(md, 'Decisions'));
     if (decisions.length === 0) fail('grill.md needs a "## Decisions" section with at least one item');
     const open = section(md, 'Open questions');
-    const headings = md.replace(/\r\n/g, '\n').split('\n').filter((l) => /^##\s+open questions\s*#*\s*$/i.test(l)).length;
-    if (headings > 1) fail(`grill.md has ${headings} "## Open questions" sections; keep one`);
+    onlyOnce(md, 'grill.md', ['Decisions', 'Open questions'], fail);
     if (open === null) fail('grill.md needs a "## Open questions" section (write "none" when resolved)');
     else {
       // The whole section counts: every non-blank line is "none" (bare or as a list item), else it is open.
@@ -209,6 +216,7 @@ const VALIDATORS = {
     const { run, fail } = ctx;
     const md = readText(artifactPath(run, '02-spec', 'spec.md'));
     if (md === null) return fail('02-spec/spec.md missing');
+    onlyOnce(md, 'spec.md', ['Problem', 'Goals', 'Non-goals', 'Acceptance criteria'], fail);
     for (const s of ['Problem', 'Goals', 'Non-goals', 'Acceptance criteria']) {
       const body = section(md, s);
       if (body === null || !body.trim()) fail(`spec.md needs a non-empty "## ${s}" section`);
@@ -268,6 +276,10 @@ const VALIDATORS = {
     const evidence = run.evidence('05-prove');
     const proof = evidence.filter((e) => e.type === 'proof').pop();
     if (!proof) return fail('no proof recorded since this stage opened (lockin prove)');
+    // Every prove records its start first: a start with no result after it is an attempt that never
+    // recorded how it ended, and the proof before it no longer counts.
+    const lastAttempt = evidence.filter((e) => e.type === 'proof' || e.type === 'proof_started').pop();
+    if (lastAttempt.type === 'proof_started') return fail('the latest prove did not record a result; run lockin prove again');
     if (!proof.ok) fail('latest proof failed; fix and re-run lockin prove');
     const hidden = committedHoldout(run);
     if (!hidden && cfg.holdout) fail('config "holdout" is on, but this run committed no hidden scenarios at 03-slice; rewind 03-slice so the gate commits to them, then build and prove again');
@@ -352,6 +364,7 @@ const VALIDATORS = {
     const { root, cfg, run, fail, info } = ctx;
     const md = readText(artifactPath(run, '07-retro', 'retro.md'));
     if (md === null) return fail('07-retro/retro.md missing');
+    onlyOnce(md, 'retro.md', ['Corrections'], fail);
     const body = section(md, 'Corrections');
     if (body === null) return fail('retro.md needs a "## Corrections" section (each item ends in "check: <id>" or "prose: <why>", or write "none")');
     if (!body.trim()) return fail('"## Corrections" is empty: list each correction, or write "none"');

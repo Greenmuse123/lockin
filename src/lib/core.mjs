@@ -210,17 +210,40 @@ function scalar(v) {
 }
 
 /** Text under `## <name>` (case-insensitive) up to the next heading of level <= 2. null if absent. */
-export function section(markdown, name) {
+/**
+ * The level-1 and level-2 headings of a markdown document, as CommonMark reads them: up to three leading
+ * spaces, and never inside fenced code. Returns { level, name, line } with line the index of the heading.
+ */
+export function headings(markdown) {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
-  const want = name.trim().toLowerCase();
-  let start = -1;
+  const out = [];
+  let fence = null;
   for (let i = 0; i < lines.length; i++) {
-    const h = lines[i].match(/^(#{1,2})\s+(.*?)\s*#*\s*$/);
-    if (!h) continue;
-    if (start >= 0) return lines.slice(start, i).join('\n').trim();
-    if (h[1] === '##' && h[2].toLowerCase() === want) start = i + 1;
+    const open = lines[i].match(/^ {0,3}(`{3,}|~{3,})/);
+    if (fence) {
+      if (open && open[1][0] === fence[0] && open[1].length >= fence.length && /^ {0,3}(`+|~+)\s*$/.test(lines[i])) fence = null;
+      continue;
+    }
+    if (open) { fence = open[1]; continue; }
+    const h = lines[i].match(/^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/);
+    if (h) out.push({ level: h[1].length, name: (h[2] || '').trim(), line: i });
   }
-  return start >= 0 ? lines.slice(start).join('\n').trim() : null;
+  return { lines, list: out };
+}
+
+/** How many "## name" sections a document has (case ignored). */
+export function sectionCount(markdown, name) {
+  const want = name.trim().toLowerCase();
+  return headings(markdown).list.filter((h) => h.level === 2 && h.name.toLowerCase() === want).length;
+}
+
+export function section(markdown, name) {
+  const { lines, list } = headings(markdown);
+  const want = name.trim().toLowerCase();
+  const k = list.findIndex((h) => h.level === 2 && h.name.toLowerCase() === want);
+  if (k < 0) return null;
+  const end = k + 1 < list.length ? list[k + 1].line : lines.length;
+  return lines.slice(list[k].line + 1, end).join('\n').trim();
 }
 
 /** Bullet or numbered list items in a block of markdown. */
@@ -228,7 +251,7 @@ export function listItems(text) {
   if (!text) return [];
   return text
     .split('\n')
-    .map((l) => l.match(/^\s*(?:[-*+]|\d+[.)])\s+(.*)$/))
+    .map((l) => l.match(/^\s*(?:[-*+]|\d+[.)])\s+([\s\S]*)$/)) // every character, a pasted line separator too
     .filter(Boolean)
     .map((m) => m[1].trim())
     .filter(Boolean);
