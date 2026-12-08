@@ -125,14 +125,41 @@ function blobId(bytes, format) {
   return crypto.createHash(format).update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 }
 
-/** Modes git has staged, for platforms where the file system cannot say. */
-function indexModes(cwd) {
-  const modes = new Map();
+/**
+ * The blob id of these bytes with every CRLF turned into LF (what git's conversion stores), hashed in
+ * pieces straight from the buffer: no string copy, so any file size works.
+ */
+function blobIdLf(bytes, format) {
+  const cuts = [];
+  for (let i = bytes.indexOf(13); i !== -1; i = bytes.indexOf(13, i + 1)) if (bytes[i + 1] === 10) cuts.push(i);
+  const h = crypto.createHash(format).update(`blob ${bytes.length - cuts.length}\0`);
+  let from = 0;
+  for (const c of cuts) {
+    h.update(bytes.subarray(from, c));
+    from = c + 1; // drop the CR, keep the LF
+  }
+  return h.update(bytes.subarray(from)).digest('hex');
+}
+
+/** What git has staged per path: mode and blob id. */
+function indexEntries(cwd) {
+  const entries = new Map();
   for (const rec of git(cwd, ['ls-files', '-s', '-z']).split('\0').filter(Boolean)) {
     const tab = rec.indexOf('\t');
-    modes.set(rec.slice(tab + 1), rec.slice(0, tab).split(' ')[0]);
+    const [mode, id] = rec.slice(0, tab).split(' ');
+    entries.set(rec.slice(tab + 1), { mode, id });
   }
-  return modes;
+  return entries;
+}
+
+/** Staged paths whose blob contains a CR (git keeps CRLF for them). One `git grep` over the index. */
+function stagedPathsWithCr(cwd) {
+  try {
+    return new Set(gitBuf(cwd, ['grep', '--cached', '-l', '-z', '--no-color', '-F', '-e', '\r']).toString().split('\0').filter(Boolean));
+  } catch (e) {
+    if (e.status === 1) return new Set(); // no matches
+    throw new LockinError(`cannot read the git index in ${cwd} (${e.message})`, 'E_FINGERPRINT');
+  }
 }
 
 /**
@@ -175,7 +202,7 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
         if (format) {
           e.gitId = blobId(bytes, format);
           if (bytes.includes('\r\n')) {
-            e.gitIdLf = blobId(Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1'), format);
+            e.gitIdLf = blobIdLf(bytes, format);
             autoBinary.set(e, gitSeesBinary(bytes)); // decided from these same bytes, kept out of the manifest
           }
         }
@@ -189,18 +216,19 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
     const cwd = path.join(root, repo);
     const files = out.filter((e) => e.repo === repo && e.kind === 'file');
     if (!isRepo(cwd) || !files.length) continue;
-    if (!_fs.modes) {
-      const modes = indexModes(cwd);
-      for (const e of files) e.exec = modes.get(under(repo, e.path)) === '100755';
-    }
-    // The LF blob id is acceptable only where git itself would convert these bytes: never for -text,
-    // and under automatic detection only if git would not call them binary (a lone CR, a NUL, ...).
     const withLf = files.filter((e) => e.gitIdLf);
+    const index = _fs.modes ? null : indexEntries(cwd);
+    const staged = (e) => index.get(under(repo, e.path));
+    if (!_fs.modes) for (const e of files) e.exec = (staged(e) || {}).mode === '100755';
+    // The LF blob id is acceptable only where git itself would convert these bytes (convert.c,
+    // crlf_to_git): never for -text; under automatic detection only if git would not call them binary
+    // (a lone CR, a NUL, ...) and the blob already staged for the path has no CR (git then keeps CRLF).
     if (withLf.length) {
       const rule = lineEndingRules(cwd, withLf.map((e) => under(repo, e.path)));
+      const crInIndex = withLf.some((e) => rule(under(repo, e.path)) === 'auto') ? stagedPathsWithCr(cwd) : new Set();
       for (const e of withLf) {
         const r = rule(under(repo, e.path));
-        if (!r || (r === 'auto' && autoBinary.get(e))) delete e.gitIdLf;
+        if (!r || (r === 'auto' && (autoBinary.get(e) || crInIndex.has(under(repo, e.path))))) delete e.gitIdLf;
       }
     }
   }

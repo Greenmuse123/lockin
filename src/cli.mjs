@@ -7,7 +7,7 @@ import { dispatch } from './commands/dispatch.mjs';
 
 export const VERSION = '0.1.0';
 
-const BOOLEAN_FLAGS = new Set([
+const BOOLEAN_FLAGS = new Set(['quick', 
   'all', 'brief', 'json', 'dry-run', 'force', 'self-test', 'smoke', 'git', 'claude', 'upgrade', 'help', 'version', 'gemini',
   'ci', 'staged',
 ]);
@@ -54,6 +54,7 @@ export const HELP = `lockin ${VERSION}: a verifiable software factory for coding
   init [--dir D] [--adapters claude,codex] [--gemini] [--ci] [--upgrade]
                          install the factory into a repo (non-destructive)
   new "<title>"          start a run at 01-grill
+  new --quick "<title>"  a small change: starts at 03-slice (no grill, spec, retro)
   status [--all] [--brief] [--json]
                          where the run is and what to do next
   context [--stage S] [--slice ID]

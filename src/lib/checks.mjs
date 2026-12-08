@@ -6,11 +6,25 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseFrontMatter, readText, sha256, writeText } from './core.mjs';
 import { readLedger, verifyChain } from './ledger.mjs';
-import { factoryPath, ledgerStartProblem, listRuns, openRun, runsDir } from './factory.mjs';
+import { STAGES, factoryPath, ledgerStartProblem, listRuns, openRun, runsDir } from './factory.mjs';
 
 export const STUB_MARKER = 'LOCKIN_STUB';
-/** The most blob bytes `check --staged` reads from git at once (tests shrink it). */
-export const _staged = { batchBytes: 64 * 1024 * 1024 };
+/**
+ * `check --staged` reads at most `batchBytes` of blobs from git per call (a larger blob is streamed to
+ * disk instead); `reads` records each call's byte count (0 for a streamed blob), for tests.
+ */
+export const _staged = { batchBytes: 64 * 1024 * 1024, reads: [] };
+const LISTING_MAX = 1024 * 1024 * 1024; // git's path listings, not file contents
+
+/** Run files the staged checks read: factory/runs/CURRENT and, per run, its ledger, run.json, stage artifacts and proof manifests. */
+function isEvidence(p) {
+  const parts = p.split('/').slice(2); // drop factory/runs
+  if (parts.length === 1) return parts[0] === 'CURRENT';
+  if (parts.length === 2) return parts[1] === 'ledger.ndjson' || parts[1] === 'run.json';
+  if (parts.length === 3 && parts[1] === 'proofs') return parts[2].endsWith('.json');
+  if (parts.length === 3) return STAGES.some((s) => s.id === parts[1] && s.artifacts.includes(parts[2]));
+  return false;
+}
 
 function normalizeResult(r) {
   if (typeof r === 'boolean') return { ok: r, message: r ? 'ok' : 'failed' };
@@ -57,8 +71,10 @@ export function builtinChecks(cfg) {
         const broken = [];
         const runs = listRuns(root);
         // A committed CURRENT must name a run that is committed too, or a fresh clone has no current run.
-        const current = (readText(path.join(runsDir(root), 'CURRENT')) || '').trim();
-        if (current && !runs.includes(current)) broken.push(`CURRENT names run "${current}", which is not here (add its folder, or fix CURRENT)`);
+        const pointer = readText(path.join(runsDir(root), 'CURRENT'));
+        const current = pointer === null ? null : pointer.trim();
+        if (current === '') broken.push('CURRENT is empty (write a run id into it, or delete it)');
+        else if (current !== null && !runs.includes(current)) broken.push(`CURRENT names run "${current}", which is not here (add its folder, or fix CURRENT)`);
         for (const id of runs) {
           let events;
           try {
@@ -91,10 +107,8 @@ export function builtinChecks(cfg) {
             const ev = run.evidence('05-prove');
             const passAt = ev.findLastIndex((e) => e.type === 'gate_pass' && e.stage === '05-prove');
             const proof = passAt < 0 ? null : ev.slice(0, passAt).filter((e) => e.type === 'proof').pop();
-            const shipped = ev.slice(passAt + 1).some((e) => e.type === 'gate_pass' && e.stage === '06-ship');
-            if (proof && !proof.manifest && !shipped) {
-              drifted.push(`${id}: its passed proof predates sealed manifests, so 06 cannot verify a commit (lockin rewind 05-prove, then prove again)`);
-            } else if (proof && proof.manifest) {
+            // A proof from before sealed manifests has nothing to check here; 06 explains its options.
+            if (proof && proof.manifest) {
               const text = readText(path.join(run.dir, proof.manifest));
               if (text === null) drifted.push(`${id}: proof manifest ${proof.manifest} is missing`);
               else if (sha256(text) !== proof.manifestHash) drifted.push(`${id}: proof manifest ${proof.manifest} was edited`);
@@ -123,7 +137,7 @@ export function stagedCheck() {
     why: 'A commit stores the index; an edited artifact staged and then restored in the working tree would slip past a working-tree check.',
     builtin: true,
     run(root) {
-      const gitOut = (args, input) => execFileSync('git', args, { cwd: root, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'] }).toString();
+      const gitOut = (args, input) => execFileSync('git', args, { cwd: root, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'], maxBuffer: LISTING_MAX }).toString();
       let differ;
       let staged;
       try {
@@ -141,7 +155,12 @@ export function stagedCheck() {
       // blobs (no checkout filters). A passed artifact or proof manifest that was never staged is missing
       // there, and that fails.
       const snap = fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-staged-'));
-      const problemsBefore = [];
+      // Any staged symlink in run evidence (a file or a stage folder) is refused: the check would hash a
+      // path name where the gate read a file.
+      const problemsBefore = staged.filter((s) => s.mode === '120000').map((s) => `${s.path} is staged as a symlink; run evidence must be regular files`);
+      // Only what the checks read is fetched (ledgers, run.json, CURRENT, stage artifacts, proof
+      // manifests); dispatch transcripts, however large, are never read.
+      staged = staged.filter((s) => s.mode !== '120000' && isEvidence(s.path));
       try {
         // Sizes first (small output), then the blobs in batches of bounded size, so accumulated
         // evidence never outgrows one read.
@@ -149,15 +168,30 @@ export function stagedCheck() {
           ? gitOut(['cat-file', '--batch-check=%(objectsize)'], `${staged.map((s) => s.id).join('\n')}\n`).trim().split('\n').map(Number)
           : [];
         for (let i = 0; i < staged.length;) {
+          if (sizes[i] > _staged.batchBytes) {
+            // Too big for a batch: git writes it straight into the snapshot file, never into memory.
+            const dest = path.join(snap, ...staged[i].path.split('/'));
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            const fd = fs.openSync(dest, 'w');
+            try {
+              _staged.reads.push(0);
+              execFileSync('git', ['cat-file', 'blob', staged[i].id], { cwd: root, stdio: ['ignore', fd, 'ignore'] });
+            } finally {
+              fs.closeSync(fd);
+            }
+            i++;
+            continue;
+          }
           const batch = [];
           let bytes = 0;
-          while (i < staged.length && (!batch.length || bytes + sizes[i] <= _staged.batchBytes)) {
+          while (i < staged.length && sizes[i] <= _staged.batchBytes && (!batch.length || bytes + sizes[i] <= _staged.batchBytes)) {
             batch.push(staged[i]);
-            bytes += sizes[i] + 128;
+            bytes += sizes[i];
             i++;
           }
+          _staged.reads.push(bytes);
           const blobs = execFileSync('git', ['cat-file', '--batch'], {
-            cwd: root, input: `${batch.map((s) => s.id).join('\n')}\n`, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: bytes + 1024 * 1024,
+            cwd: root, input: `${batch.map((s) => s.id).join('\n')}\n`, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: bytes + 128 * batch.length + 1024 * 1024,
           });
           let at = 0;
           for (const s of batch) {
@@ -167,11 +201,6 @@ export function stagedCheck() {
             at = nl + 1 + size + 1;
             const dest = path.join(snap, ...s.path.split('/'));
             fs.mkdirSync(path.dirname(dest), { recursive: true });
-            if (s.mode === '120000') {
-              // A staged symlink: evidence must be a real file, or the check would hash a path name.
-              problemsBefore.push(`${s.path} is staged as a symlink; run evidence must be regular files`);
-              continue;
-            }
             fs.writeFileSync(dest, body);
           }
         }

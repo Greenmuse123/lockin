@@ -80,6 +80,8 @@ Add `--gemini` to `init` to write a `GEMINI.md` import, and `--ci` to add `.gith
 | **06-ship** | `ship.md` | the tree still matches the proof, it names a commit that **exists in this repo and holds exactly the proven tree** (same files, ignored build output included, same executable bits, symlink targets, and submodule commits; SHA-1 or SHA-256 repos), and **every check passes**. A PR URL alone passes but is printed and recorded as **unverified** |
 | **07-retro** | `retro.md` | `## Corrections` is a non-empty list or exactly `none`, and every item ends in `check: <id>` (a check that exists **and passes its self-test**) or `prose: <why>`. Prose-only lessons are capped per run |
 
+**Quick lane:** `new --quick` runs only 03, 04, 05 and 06 (see [Two lanes](#two-lanes)).
+
 **Changing your mind.** Every passed gate records a hash of its artifacts. Edit one afterward and every command stops with `artifacts changed after their gate passed`. Restore the file, or reopen that stage on purpose:
 
 ```bash
@@ -87,6 +89,37 @@ node factory/lockin.mjs rewind 01-grill --why "the decision on empty names chang
 ```
 
 That stage and every later gate must pass again with **new** evidence: proofs, verifier dispatches, RED/GREEN records, and approvals from before the rewind no longer count. The rewind is recorded in the ledger. The `context` command and the `artifacts-intact` check (pre-commit and CI) refuse drifted artifacts too.
+
+## Two lanes
+
+Not every change deserves a grill. `new --quick` starts a **quick-lane** run for a small, well-understood change:
+
+```bash
+node factory/lockin.mjs new --quick "fix the off-by-one in pagination"   # starts at 03-slice
+```
+
+It skips 01-grill, 02-spec, and 07-retro. It keeps everything that makes the result trustworthy: locked verify commands, RED before GREEN, the proof, the independent verifier, your approval at 05, and the ship check. The lane is written into the run's first ledger event, so it can't be switched later. If you're unsure whether a change is small, it isn't: use the full lane.
+
+## Hidden scenarios (holdout)
+
+A builder that sees every test can write code that passes those tests and nothing else. Hidden scenarios are acceptance checks the builder never reads. You keep them **outside the repo** and turn them on:
+
+```json
+"holdout": true
+```
+
+```bash
+export LOCKIN_HOLDOUT=~/holdout/my-app      # a folder with scenarios.json (and any scripts it runs)
+```
+
+`scenarios.json` has the same shape as slices: `{ "scenarios": [ { "id": "rejects-expired-links", "verify": [["node", "{holdout}/expired.mjs"]] } ] }`. Commands run from the repo root; `{holdout}` is the folder's path.
+
+- The 03-slice gate **commits to a hash of the whole folder** before any code exists, and never prints the commands.
+- `prove` runs them against the candidate and reports **only a count** (`hidden scenarios: 2/3 pass`), in its output and in the ledger. Change a scenario after the commitment and the proof fails.
+- The 05 gate refuses a proof that didn't run them.
+- `LOCKIN_*` variables are removed from every dispatched model's and every verify command's environment, and the Claude Code guard refuses tool calls that name the folder or the variable.
+
+When a hidden scenario fails, you run it yourself to see which one, and turn that into REWORK feedback in your own words.
 
 ## The self-improving loop
 
@@ -126,6 +159,7 @@ lockin's whole point is not overclaiming, so here is the line:
 | The verdict is the verifier's, not the builder's | **Enforced** (that the dispatched process said it) | the decision is parsed from the verifier dispatch transcript and recorded in the ledger; `verdict.json` must match it |
 | Builder and verifier are different models | **Advisory** | compares declared and dispatched model names; a backend can't attest which model really answered |
 | Agents can't approve, bypass hooks, or edit evidence | **Best-effort in Claude Code; advisory elsewhere** | the PreToolUse guard (Bash, PowerShell, and file tools; exec form, blocks on failure, needs Claude Code 2.1.295+) catches the common routes: `approve`, `--no-verify`, `-n`, `core.hooksPath`, force-push, and writes to ledgers, config, the vendored tool, its launcher `factory/lockin.mjs`, hook settings, and git hooks (including the folder `core.hooksPath` points to, inside the repo or not). `doctor` flags an edited guard entry (any changed or extra key) and `hooks install` repairs it. It pattern-matches commands, so a determined agent can find a way around it. Approve also needs a TTY. A hook is not an OS sandbox |
+| The builder never sees hidden scenarios | **Best-effort** | they live outside the repo; the commitment hash is in the ledger; only counts are printed or logged; `LOCKIN_*` is stripped from models and verify commands; the guard blocks tool calls naming the folder or `LOCKIN_HOLDOUT`. An in-session agent with unrestricted shell access could still find them |
 | Artifacts are *correct* | **Not claimed** | gates check form and evidence; the grill and prove approvals are where humans judge truth |
 | Context budgets | **Enforced** (bytes) | `context` fails over `budgets.contextBytes`; token counts shown are estimates (chars/4) |
 

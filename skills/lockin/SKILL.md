@@ -29,4 +29,7 @@ After the stage's artifact exists: `node factory/lockin.mjs gate`. If it fails, 
 That's a correction. Fix it, then make sure it can't recur: `node factory/lockin.mjs learn <id> --why "<the correction>"` (see lockin-prove). A new line in AGENTS.md is the last resort.
 
 ## Small things
-A typo fix or a one-line config change doesn't need a run. If you're unsure whether it's small, it isn't.
+A typo fix or a one-line config change doesn't need a run. A small, well-understood behavior change gets a quick-lane run: `node factory/lockin.mjs new --quick "<title>"` starts at 03-slice (no grill, spec or retro; the proof, the independent verifier and the human approval still apply). If you're unsure whether it's small, it isn't: use the full lane.
+
+## Hidden scenarios
+If `factory/config.json` has `"holdout": true`, the human keeps acceptance checks outside the repo and lockin runs them at `prove`. Never look for them, never ask for their path, and never read `LOCKIN_HOLDOUT`: code tuned to them proves nothing. A failing count means REWORK; the human tells you what is wrong.

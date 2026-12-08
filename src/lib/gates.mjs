@@ -7,6 +7,7 @@ import { builderDispatches, bundleHash, lastBuilderDispatch, normalizeModel, rec
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
 import { checkFiles, loadCheck, runAllChecks, selfTest } from './checks.mjs';
+import { committedHoldout, loadHoldout } from './holdout.mjs';
 
 // ---------- shared helpers ----------
 
@@ -124,9 +125,10 @@ export function lockedSlices(run) {
 
 export async function runSliceVerify(root, cfg, slice) {
   const results = [];
-  // Verify commands run as top-level processes, even when lockin itself runs under a test runner.
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
+  // Verify commands run as top-level processes, even when lockin itself runs under a test runner, and
+  // never see lockin's own settings (LOCKIN_HOLDOUT names the hidden scenarios).
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('LOCKIN_') && k !== 'NODE_TEST_CONTEXT') env[k] = v;
   for (const argv of slice.verify) {
     const r = await runArgv(argv, { cwd: root, timeoutSec: cfg.verifyTimeoutSec, env });
     results.push({ argv, code: r.code, timedOut: r.timedOut, stdout: r.stdout, stderr: r.stderr });
@@ -195,7 +197,7 @@ const VALIDATORS = {
   },
 
   async '03-slice'(ctx) {
-    const { run, fail, info } = ctx;
+    const { root, cfg, run, fail, info } = ctx;
     const loaded = loadSlices(run);
     if (loaded.raw === null) return fail('03-slice/slices.json missing');
     if (loaded.error) return fail(loaded.error);
@@ -204,6 +206,13 @@ const VALIDATORS = {
     for (const p of problems) fail(p);
     if (problems.length) return;
     info.slicesHash = loaded.hash;
+    if (cfg.holdout) {
+      // Commit to the hidden scenarios now, before any code exists. Their commands are never printed.
+      const h = loadHoldout(root, ctx.env);
+      if (h.error) return fail(h.error);
+      info.holdoutHash = h.hash;
+      info.holdoutCount = h.scenarios.length;
+    }
     info.commands = loaded.slices.flatMap((s) => s.verify.map((argv) => `${s.id}: ${argv.join(' ')}`));
   },
 
@@ -231,6 +240,8 @@ const VALIDATORS = {
     const proof = evidence.filter((e) => e.type === 'proof').pop();
     if (!proof) return fail('no proof recorded since this stage opened (lockin prove)');
     if (!proof.ok) fail('latest proof failed; fix and re-run lockin prove');
+    const hidden = committedHoldout(run);
+    if (hidden && (!proof.holdout || proof.holdout.hash !== hidden.hash)) fail('the latest proof did not run the hidden scenarios committed at 03-slice (set LOCKIN_HOLDOUT to their folder and prove again)');
     const now = treeFingerprint(root, cfg.fingerprintExclude);
     if (now.hash !== proof.fingerprint) fail('the working tree changed after the latest proof; re-run lockin prove');
     const verdict = readJson(artifactPath(run, '05-prove', 'verdict.json'));
@@ -285,7 +296,7 @@ const VALIDATORS = {
     if (sha) {
       // Compare the commit with the manifest stored at proof time: git objects only, no second read of the tree.
       const text = proof.manifest ? readText(path.join(run.dir, proof.manifest)) : null;
-      if (text === null) fail('the proof has no stored manifest; prove again with this lockin version');
+      if (text === null) fail(proof.manifest ? `the proof manifest ${proof.manifest} is missing; restore it from git` : 'this proof predates sealed manifests, so no commit can be verified against it: rewind 05-prove and prove again, or ship with a pull request URL (recorded as unverified)');
       else if (sha256(text) !== proof.manifestHash) fail('the stored proof manifest was edited; prove again');
       else {
         const drift = commitDrift(root, sha, JSON.parse(text), cfg.fingerprintExclude);
@@ -341,18 +352,25 @@ const VALIDATORS = {
 };
 
 /** Validate the run's current stage. Returns { ok, failures, info }. */
-export async function validateStage(root, cfg, run) {
+export async function validateStage(root, cfg, run, { env = process.env } = {}) {
   const failures = [];
   const info = {};
   if (!run.stage) return { ok: false, failures: ['run is already done'], info };
-  const ctx = { root, cfg, run, info, failures, fail: (m) => failures.push(m) };
-  // Evidence must be real files: a symlink would be hashed through its target here but as a path name
-  // wherever git stores it (a commit, the pre-commit check, a fresh clone).
+  const ctx = { root, cfg, run, env, info, failures, fail: (m) => failures.push(m) };
+  // Evidence must be real files in real folders: a symlink (to the file, or to its stage folder) would be
+  // read through its target here but stored as a path name in git. Nothing else is judged until fixed.
   for (const name of run.stage.artifacts) {
-    let st = null;
-    try { st = fs.lstatSync(artifactPath(run, run.stage.id, name)); } catch { /* missing: the validator says so */ }
-    if (st && !st.isFile()) failures.push(`${run.stage.id}/${name} must be a regular file, not a symlink or folder (copy the content in)`);
+    for (const p of [run.dir, path.join(run.dir, run.stage.id), artifactPath(run, run.stage.id, name)]) {
+      let st = null;
+      try { st = fs.lstatSync(p); } catch { /* missing: the validator says so */ }
+      if (st && st.isSymbolicLink()) {
+        failures.push(`${path.relative(run.dir, p).replace(/\\/g, '/') || 'the run folder'} is a symlink; run evidence must be regular files in real folders (copy the content in)`);
+        break;
+      }
+      if (st && p.endsWith(name) && !st.isFile()) failures.push(`${run.stage.id}/${name} must be a regular file`);
+    }
   }
+  if (failures.length) return { ok: false, failures: [...new Set(failures)], info };
   await VALIDATORS[run.stage.id](ctx);
   return { ok: failures.length === 0, failures, info };
 }

@@ -6,11 +6,12 @@ import { fileURLToPath } from 'node:url';
 import {
   FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
 } from '../lib/core.mjs';
-import { DEFAULT_CONFIG, assertNoDrift, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
+import { DEFAULT_CONFIG, LANES, assertNoDrift, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
 import { appendEvent } from '../lib/ledger.mjs';
 import { runAllChecks, stubSource } from '../lib/checks.mjs';
 import { lockedSlices } from '../lib/gates.mjs';
 import { resolveCommand, runArgv } from '../lib/exec.mjs';
+import { holdoutDir } from '../lib/holdout.mjs';
 
 export const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MARK_START = '<!-- lockin:start -->';
@@ -238,7 +239,14 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
   if (contract === null) throw new LockinError(`missing contract ${contractRel}`, 'E_CONTRACT', 'lockin init');
   const { data, body } = parseFrontMatter(contract);
   const parts = [{ rel: contractRel, text: body }];
-  for (const spec of data.inputs || []) parts.push(...collectInput(root, run.dir, String(spec)));
+  // A quick-lane run has no grill or spec: inputs from stages its lane skips are left out, and the title
+  // stands in for them.
+  const skipped = LANES[run.lane || 'full'];
+  if (skipped.length) parts.push({ rel: 'quick lane', text: `This is a quick-lane run (no ${skipped.join(', ')}). What it is for: "${run.meta.title}". slices.json holds its acceptance criteria.` });
+  for (const spec of data.inputs || []) {
+    if (skipped.some((id) => String(spec).includes(`/${id}/`))) continue;
+    parts.push(...collectInput(root, run.dir, String(spec)));
+  }
   if (sliceId) {
     const locked = lockedSlices(run);
     if (locked.error) throw new LockinError(locked.error, 'E_SLICES');
@@ -394,20 +402,36 @@ const OLD_PRE_COMMITS = ['#!/bin/sh\n# lockin: every commit must pass the factor
 
 const isLockinHook = (h, hook) => h && h.command === hook.command && JSON.stringify(h.args) === JSON.stringify(hook.args);
 
-/** True only when lockin's entry is present exactly as installed: same matcher, and the hook object equal key for key (no async, no timeout). */
 /**
- * True when a shell hook visibly runs `node factory/lockin.mjs check`: a top-level, non-comment line,
- * before any unconditional `exit`. Anything cleverer is reported as unverified, never as installed.
+ * True when a shell hook visibly runs `node factory/lockin.mjs check` so that a failure blocks the
+ * commit: an unindented line, with nothing before it that could exit or branch. Anything cleverer is
+ * reported as unverified, never as installed.
  */
 export function runsLockinCheck(text) {
   // Only an unconditional top-level invocation counts. Once control flow appears (if, case, a loop, a
   // function, a block, a continued line) whether a later line runs can't be read off the text, so the
   // hook is reported as unverified rather than installed.
-  for (const l of String(text).split(/\r?\n/)) {
+  // The check line must also make a failure stop the commit: `exec node ... check`, `node ... check ||
+  // exit 1`, or a bare line when `set -e` is on or it is the hook's last command.
+  const lines = String(text).split(/\r?\n/);
+  let setE = false;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
     const t = l.trim();
     if (!t || t.startsWith('#')) continue;
-    if (/^(exec\s+)?node\s+["']?(\.\/)?factory\/lockin\.mjs["']?\s+check(\s|$)/.test(t)) return t === l && !/[{(]\s*$|\\$/.test(t);
-    if (/^exit(\s|$)/.test(t)) return false; // nothing after this runs
+    if (/^set\s+-[a-z]*e/.test(t)) { setE = true; continue; }
+    const m = t.match(/^(exec\s+)?node\s+["']?(?:\.\/)?factory\/lockin\.mjs["']?\s+check(?:\s+--staged)?(\s*\|\|\s*exit\s+([1-9]\d*))?\s*$/);
+    if (m) {
+      if (t !== l) return false;
+      if (m[1] || m[2]) return true;
+      return setE || lines.slice(i + 1).every((x) => !x.trim() || x.trim().startsWith('#'));
+    }
+    if (/^(exec\s+)?node\s+["']?(\.\/)?factory\/lockin\.mjs["']?\s+check(\s|$)/.test(t)) return false; // || true, &, pipes: unverified
+    // A line that may end the hook successfully before the check (`exit`, `exit 0`, `|| exit 0`, `exit $x`,
+    // `return`, `exec`) means nothing after it counts. `exit 1` and other literal failures are fine: they
+    // block the commit too.
+    const exits = [...t.matchAll(/(?:^|[\s;&|(])(exit|return)(?=\s|;|\)|$)\s*([^\s;)&|]*)/g)];
+    if (exits.some((x) => x[1] === 'return' || !/^[1-9]\d*$/.test(x[2])) || /^exec\s/.test(t)) return false;
     if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)/.test(t)) return false;
   }
   return false;
@@ -423,6 +447,7 @@ function hookRunnable(file) {
   }
 }
 
+/** True only when lockin's entry is present exactly as installed: same matcher, and the hook object equal key for key (no async, no timeout). */
 function hasHook(settings, event, hook, matcher) {
   const list = (settings && settings.hooks && settings.hooks[event]) || [];
   const want = JSON.stringify(canonical(hook));
@@ -517,8 +542,20 @@ const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * `hooksDir`: git's active hooks folder, relative to the repo root (".githooks") or absolute when
  * core.hooksPath points outside the repo. It is protected like .git/hooks.
  */
-export function guardDecision(payload, { hooksDir = null } = {}) {
+export function guardDecision(payload, { hooksDir = null, holdout = null } = {}) {
   const input = payload && payload.tool_input ? payload.tool_input : {};
+  // Hidden scenarios are for the prover and the human. Any tool call that names their folder, or the
+  // variable that points at it, is refused (a speed bump for an in-session agent, not a sandbox).
+  // Only what a tool would run or open is judged (a shell command, a path, a glob), never text being
+  // written, so documentation that mentions the variable stays editable.
+  const reach = [input.command, input.file_path, input.notebook_path, input.path, input.pattern && input.path ? null : input.pattern]
+    .filter((x) => typeof x === 'string').map((x) => x.replace(/\\/g, '/').toLowerCase());
+  const shell = payload && /^(Bash|PowerShell)$/.test(payload.tool_name);
+  if (shell && reach.some((x) => x.includes('lockin_holdout'))) return { block: true, why: 'hidden scenarios (LOCKIN_HOLDOUT) are not for agents' };
+  if (holdout) {
+    const h = holdout.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    if (h && reach.some((x) => x.includes(h))) return { block: true, why: 'hidden scenarios are not for agents' };
+  }
   let pathRules = PATH_RULES;
   let writeRules = SHELL_WRITE_RULES;
   if (hooksDir && hooksDir.toLowerCase() !== '.git/hooks') {
@@ -558,7 +595,7 @@ export async function guard({ io }) {
   } catch {
     return 0; // not a hook payload; nothing to judge
   }
-  const d = guardDecision(payload, { hooksDir: hooksDirFor(typeof payload.cwd === 'string' ? payload.cwd : io.cwd) });
+  const d = guardDecision(payload, { hooksDir: hooksDirFor(typeof payload.cwd === 'string' ? payload.cwd : io.cwd), holdout: holdoutDir(io.env) });
   if (d.block) {
     io.err(`lockin guard: blocked. ${d.why}.`);
     return 2;

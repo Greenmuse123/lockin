@@ -36,3 +36,9 @@ First public release.
 - `check --staged` reads the index in bounded batches, refuses staged symlinks as evidence, and (like CI) fails when `CURRENT` names a run that is not there. Gates refuse artifacts that are symlinks.
 - `artifacts-intact` follows the 05 pass in effect, and names the recovery for a passed proof that predates sealed manifests.
 - A pre-commit hook that runs the check only conditionally is reported as unverified and left as is.
+- Quick lane: `new --quick` runs 03-slice through 06-ship for small changes (no grill, spec or retro); the lane is fixed in the run's first ledger event.
+- Hidden scenarios: with `"holdout": true`, acceptance checks kept outside the repo (`LOCKIN_HOLDOUT`) are committed by hash at 03-slice, run by `prove` (counts only), and required at 05. `LOCKIN_*` never reaches models or verify commands; the guard blocks tool calls that name them.
+- CRLF content matches an LF commit only if git would convert it now: not when the blob already staged for the path has CR. LF blob ids are hashed straight from the buffer (any file size).
+- Legacy builder records are placed by where their transcript was written; one that can't be placed counts as a build.
+- A hook counts as running the check only if a failure stops the commit and nothing before it can exit successfully.
+- `check --staged` reads only the evidence it validates, in bounded batches, streaming a large blob to disk; a blank `CURRENT` fails. A stage folder that is a symlink is refused at the gate. A proof from before sealed manifests no longer fails the checks; `status` and the 06 gate name the options.

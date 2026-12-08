@@ -9,7 +9,7 @@ import { commitDrift, gitSeesBinary, treeFingerprint } from '../src/lib/fingerpr
 import { builderDispatches } from '../src/lib/factory.mjs';
 import { _staged, stagedCheck } from '../src/lib/checks.mjs';
 import { runsLockinCheck } from '../src/commands/factory.mjs';
-import { SLICES, advanceTo, cli, git, read, repo, runDir, tmpDir, write } from './helpers.mjs';
+import { GRILL, SLICES, advanceTo, cli, git, read, repo, runDir, tmpDir, write } from './helpers.mjs';
 
 const gitRepo = () => {
   const dir = tmpDir();
@@ -49,21 +49,21 @@ test('R6-1: under text=auto, CRLF bytes git calls binary (a lone CR) must be com
   assert.equal(gitSeesBinary(Buffer.from('a\0b\r\n')), true);
 });
 
-test('R6-2: builders are read from the stage open at the time, and survive a rewind', () => {
-  const run = (events) => ({ events });
-  const created = { type: 'run_created' };
-  const pass = (stage) => ({ type: 'gate_pass', stage });
-  const passTo04 = [pass('01-grill'), pass('02-spec'), pass('03-slice')];
-  // A stage-less (legacy) builder record logged while 06 was open did not build anything.
-  const late = run([created, ...passTo04, pass('04-build'), pass('05-prove'), { type: 'dispatch', role: 'builder', model: 'b' }]);
-  assert.deepEqual(builderDispatches(late), []);
-  // One logged while 04 was open did.
-  const early = run([created, ...passTo04, { type: 'dispatch', role: 'builder', model: 'a' }]);
-  assert.deepEqual(builderDispatches(early).map((e) => e.model), ['a']);
-  // A rewind to 04 leaves A's code in place: A is still a builder after B reworks one slice.
-  const rework = run([created, ...passTo04, { type: 'dispatch', role: 'builder', stage: '04-build', model: 'a' }, pass('04-build'),
-    { type: 'rewind', to: '04-build' }, { type: 'dispatch', role: 'builder', stage: '04-build', model: 'b' }]);
-  assert.deepEqual(builderDispatches(rework).map((e) => e.model), ['a', 'b']);
+test('R6-2: builders survive a rewind; legacy records are placed by their transcript, or counted', () => {
+  const dir = tmpDir();
+  for (const st of ['04-build', '06-ship']) fs.mkdirSync(path.join(dir, st), { recursive: true });
+  fs.writeFileSync(path.join(dir, '04-build', 'dispatch-01-builder.log'), '');
+  fs.writeFileSync(path.join(dir, '06-ship', 'dispatch-02-builder.log'), '');
+  const legacy = (model, transcript) => ({ type: 'dispatch', role: 'builder', model, ...(transcript ? { transcript } : {}) });
+  const run = { dir, events: [
+    legacy('a', 'dispatch-01-builder.log'), // written into 04-build: a build, even if logged later
+    legacy('b', 'dispatch-02-builder.log'), // written into 06-ship: not a build
+    legacy('c'), // can't be placed: counted, to be safe
+    { type: 'dispatch', role: 'builder', stage: '04-build', model: 'd' },
+    { type: 'rewind', to: '04-build' },
+    { type: 'dispatch', role: 'builder', stage: '04-build', model: 'e' },
+  ] };
+  assert.deepEqual(builderDispatches(run).map((e) => e.model), ['a', 'c', 'd', 'e']);
 });
 
 test('R6-2b: through the gate, a builder from before a rewind cannot verify', async () => {
@@ -109,8 +109,12 @@ test('R6-3: a lock is never broken automatically; two dispatches keep separate t
   const rd = await advanceTo(r, '05-prove');
   assert.equal((await cli(r, ['prove'])).code, 0);
   const before = fs.readdirSync(path.join(r, rd, '05-prove')).filter((f) => f.endsWith('.log')).length;
-  const both = await Promise.all([cli(r, ['dispatch', 'verifier']), cli(r, ['dispatch', 'verifier'])]);
-  for (const d of both) assert.equal(d.code, 0, d.err);
+  // Two separate lockin processes at once, as two terminals would run them.
+  const bin = path.resolve('bin/lockin.mjs');
+  const codes = await Promise.all([0, 1].map(() => new Promise((resolve) => {
+    spawn(process.execPath, [bin, 'dispatch', 'verifier'], { cwd: r, stdio: 'ignore' }).on('exit', resolve);
+  })));
+  assert.deepEqual(codes, [0, 0]);
   assert.equal(fs.readdirSync(path.join(r, rd, '05-prove')).filter((f) => f.endsWith('.log')).length, before + 2);
   assert.equal(verifyChain(readLedger(path.join(r, rd, 'ledger.ndjson'))).ok, true);
 });
@@ -177,12 +181,11 @@ test('R6-7: the manifest requirement follows the 05 pass in effect', async () =>
   appendEvent(ledger, { run: id, type: 'rewind', to: '05-prove' });
   appendEvent(ledger, { run: id, type: 'proof', ok: true, fingerprint: 'x', manifest: 'proofs/not-yet.json', manifestHash: 'x' });
   assert.doesNotMatch((await cli(dir, ['check'])).out, /not-yet\.json/);
-  // A legacy proof (no manifest) that passed 05 and is waiting to ship is reported with the recovery.
+  // A legacy proof (no manifest) is not a check failure (a PR URL may still ship it); status and 06 say what to do.
   appendEvent(ledger, { run: id, type: 'proof', ok: true, fingerprint: 'x' });
   appendEvent(ledger, { run: id, type: 'gate_pass', stage: '05-prove' });
-  const r = await cli(dir, ['check']);
-  assert.equal(r.code, 1);
-  assert.match(r.out, /predates sealed manifests.*rewind 05-prove/);
+  assert.equal((await cli(dir, ['check'])).code, 0);
+  assert.match((await cli(dir, ['status'])).out, /predates sealed manifests.*rewind 05-prove/);
 });
 
 test('R6-8: linked evidence is refused at the gate and when staged', async (t) => {
@@ -190,8 +193,7 @@ test('R6-8: linked evidence is refused at the gate and when staged', async (t) =
   const dir = await repo();
   await cli(dir, ['new', 'linked']);
   const rd = runDir(dir);
-  write(dir, 'docs/grill.md', read(dir, `${rd}/01-grill/grill.md`));
-  fs.rmSync(path.join(dir, rd, '01-grill', 'grill.md'), { force: true });
+  write(dir, 'docs/grill.md', GRILL);
   fs.symlinkSync(path.relative(path.join(dir, rd, '01-grill'), path.join(dir, 'docs/grill.md')), path.join(dir, rd, '01-grill', 'grill.md'));
   assert.match((await cli(dir, ['gate'])).err, /01-grill\/grill\.md must be a regular file/);
   git(dir, 'add', '-A');
@@ -200,7 +202,7 @@ test('R6-8: linked evidence is refused at the gate and when staged', async (t) =
 
 test('R6-9: the credential recovery reaches 06, and a customized contract gets its merge hint', async () => {
   const skill = fs.readFileSync(new URL('../skills/lockin-prove/SKILL.md', import.meta.url), 'utf8');
-  const order = ['rewind 05-prove', 'dispatch verifier', 'approve 05-prove', 'Commit the proven tree together with the changed `factory/config.json`', '`ship.md` and `gate` again'];
+  const order = ['rewind 05-prove', 'dispatch verifier', 'approve 05-prove', '`gate`: this passes 05', 'Commit the proven tree together with the changed `factory/config.json`', '`ship.md` and `gate` again'];
   let at = -1;
   for (const step of order) {
     const i = skill.indexOf(step, at + 1);

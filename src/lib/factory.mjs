@@ -16,6 +16,22 @@ export const STAGES = [
 
 export const DONE = 'done';
 
+/**
+ * Lanes: the full lane runs every stage. The quick lane is for small, well-understood changes: it skips
+ * the grill, the spec and the retro, and keeps everything that makes the result trustworthy (locked
+ * verify commands, RED before GREEN, the proof, the independent verifier, human approval, the ship check).
+ * A run's lane is written in its first ledger event, so it can't be changed afterwards.
+ */
+export const LANES = { full: [], quick: ['01-grill', '02-spec', '07-retro'] };
+
+export function laneOf(events) {
+  return events.length && events[0].lane === 'quick' ? 'quick' : 'full';
+}
+
+export function stagesFor(lane) {
+  return STAGES.filter((s) => !LANES[lane].includes(s.id));
+}
+
 export const DEFAULT_CONFIG = {
   version: 1,
   roles: { griller: 'claude', planner: 'claude', builder: 'claude', verifier: 'codex' },
@@ -26,6 +42,7 @@ export const DEFAULT_CONFIG = {
   },
   independence: true,
   requireDispatchedVerifier: true,
+  holdout: false,
   fingerprintExclude: ['node_modules/', 'factory/runs/', '.next/', '.turbo/', '.cache/', 'coverage/', '.env'],
   budgets: { agentsBytes: 6000, contractBytes: 4000, contextBytes: 60000 },
   maxProseLessonsPerRun: 1,
@@ -74,6 +91,7 @@ export function validateConfig(cfg) {
   const problems = [];
   if (typeof cfg.independence !== 'boolean') problems.push('independence must be true or false');
   if (typeof cfg.requireDispatchedVerifier !== 'boolean') problems.push('requireDispatchedVerifier must be true or false');
+  if (typeof cfg.holdout !== 'boolean') problems.push('holdout must be true or false (the scenarios themselves live outside the repo, in LOCKIN_HOLDOUT)');
   for (const k of ['agentsBytes', 'contractBytes', 'contextBytes']) {
     if (!posInt(cfg.budgets[k], 10_000_000)) problems.push(`budgets.${k} must be a positive integer (bytes)`);
   }
@@ -125,15 +143,16 @@ export function slugify(title) {
   return slug || 'run';
 }
 
-export function createRun(root, title) {
+export function createRun(root, title, { lane = 'full' } = {}) {
+  if (!LANES[lane]) throw new LockinError(`unknown lane "${lane}"`, 'E_USAGE');
   if (!title || !title.trim()) throw new LockinError('a run needs a title', 'E_USAGE', 'lockin new "add password reset"');
   const runs = listRuns(root);
   const next = runs.length ? parseInt(runs[runs.length - 1], 10) + 1 : 1;
   const id = `${String(next).padStart(3, '0')}-${slugify(title)}`;
   const dir = path.join(runsDir(root), id);
   for (const s of STAGES) fs.mkdirSync(path.join(dir, s.id), { recursive: true });
-  writeJson(path.join(dir, 'run.json'), { id, title: title.trim(), created: new Date().toISOString() });
-  appendEvent(path.join(dir, 'ledger.ndjson'), { type: 'run_created', run: id, title: title.trim() });
+  writeJson(path.join(dir, 'run.json'), { id, title: title.trim(), created: new Date().toISOString(), ...(lane === 'full' ? {} : { lane }) });
+  appendEvent(path.join(dir, 'ledger.ndjson'), { type: 'run_created', run: id, title: title.trim(), ...(lane === 'full' ? {} : { lane }) });
   writeText(path.join(runsDir(root), 'CURRENT'), id + '\n');
   return id;
 }
@@ -172,7 +191,9 @@ export function openRun(root, requested) {
     if (e.type === 'gate_pass') passed.set(e.stage, e);
     if (e.type === 'rewind') for (const s of STAGES) if (s.id >= e.to) passed.delete(s.id);
   }
-  const stage = STAGES.find((s) => !passed.has(s.id));
+  const lane = laneOf(events);
+  const stages = stagesFor(lane);
+  const stage = stages.find((s) => !passed.has(s.id));
   // An artifact that changed after its gate passed voids that gate: the run must rewind to it.
   const drift = [];
   for (const [id, ev] of passed) {
@@ -185,6 +206,8 @@ export function openRun(root, requested) {
     meta,
     ledgerFile,
     events,
+    lane,
+    stages,
     drift,
     stage: stage || null,
     stageId: stage ? stage.id : DONE,
@@ -245,25 +268,21 @@ export function assertNoDrift(run) {
   }
 }
 
-/** The stage that was open when each event was logged, replayed from gate passes and rewinds. */
-export function stagesAtEvents(events) {
-  const passed = new Set();
-  return events.map((e) => {
-    const open = (STAGES.find((s) => !passed.has(s.id)) || { id: DONE }).id;
-    if (e.type === 'gate_pass') passed.add(e.stage);
-    if (e.type === 'rewind') for (const s of STAGES) if (s.id >= e.to) passed.delete(s.id);
-    return open;
-  });
-}
-
 /**
  * Every builder dispatch in the run's whole history. A rewind does not erase authorship: code an
  * earlier builder wrote may still be in place, so independence holds against every model that built
- * any of it. Records from before lockin logged a stage get the stage that was open when they ran.
+ * any of it. Records from before lockin logged a stage are placed by where their transcript was written
+ * (the stage open when the dispatch STARTED; the record itself was logged when it ended). A record that
+ * can't be placed counts as a build: when in doubt, a model is treated as a builder.
  */
 export function builderDispatches(run) {
-  const at = stagesAtEvents(run.events);
-  return run.events.filter((e, i) => e.type === 'dispatch' && e.role === 'builder' && (e.stage ?? at[i]) === '04-build');
+  return run.events.filter((e) => e.type === 'dispatch' && e.role === 'builder' && (e.stage ? e.stage === '04-build' : legacyStage(run, e) === '04-build'));
+}
+
+function legacyStage(run, e) {
+  if (!run.dir || typeof e.transcript !== 'string' || path.basename(e.transcript) !== e.transcript) return '04-build';
+  const where = STAGES.find((s) => fs.existsSync(path.join(run.dir, s.id, e.transcript)));
+  return !where || where.id === '04-build' ? '04-build' : 'other';
 }
 
 export function lastBuilderDispatch(run) {

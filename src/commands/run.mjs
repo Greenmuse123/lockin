@@ -2,13 +2,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { LockinError, findRoot, requireRoot, sha256, writeText } from '../lib/core.mjs';
-import { HASH_FORMAT, STAGES, assertNoDrift, createRun, listRuns, loadConfig, openRun, stageById } from '../lib/factory.mjs';
+import { HASH_FORMAT, STAGES, assertNoDrift, createRun, listRuns, loadConfig, openRun, stageById, stagesFor } from '../lib/factory.mjs';
 import { readLedger } from '../lib/ledger.mjs';
 import {
   approvalFor, artifactHash, lockedSlices, orderSlices, runSliceVerify, validateStage,
 } from '../lib/gates.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
 import { checkFiles } from '../lib/checks.mjs';
+import { committedHoldout, loadHoldout, scenarioArgv } from '../lib/holdout.mjs';
 
 const CLI = 'node factory/lockin.mjs';
 
@@ -39,6 +40,7 @@ export async function rewind({ args, flags, io }) {
   const to = args[0];
   const stage = stageById(to || '');
   if (!stage) throw new LockinError(`rewind needs a stage id: ${STAGES.map((s) => s.id).join(', ')}`, 'E_USAGE');
+  if (!run.stages.includes(stage)) throw new LockinError(`run ${run.id} is a ${run.lane}-lane run; it has no ${to}`, 'E_USAGE', `rewind to one of: ${run.stages.map((s) => s.id).join(', ')}`);
   const passed = run.events.some((e) => e.type === 'gate_pass' && e.stage === to);
   if (!passed || (run.stage && run.stage.id <= to)) throw new LockinError(`run ${run.id} is not past ${to}; nothing to rewind`, 'E_USAGE');
   run.log({ type: 'rewind', to, reason: typeof flags.why === 'string' ? flags.why : null });
@@ -47,14 +49,18 @@ export async function rewind({ args, flags, io }) {
   return 0;
 }
 
-export async function newRun({ args, io }) {
+export async function newRun({ args, flags, io }) {
   const root = requireRoot(io.cwd);
   loadConfig(root);
-  const id = createRun(root, args.join(' '));
-  io.out(`created run ${id} at 01-grill`);
-  io.out(`next: ${NEXT['01-grill']}`);
+  const lane = flags.quick ? 'quick' : 'full';
+  const id = createRun(root, args.join(' '), { lane });
+  const first = stagesFor(lane)[0].id;
+  io.out(`created run ${id} at ${first}${lane === 'quick' ? ' (quick lane: no grill, spec or retro; slices, RED/GREEN, proof, independent verifier, approval and ship still apply)' : ''}`);
+  io.out(`next: ${lane === 'quick' ? QUICK_SLICE : NEXT[first]}`);
   return 0;
 }
+
+const QUICK_SLICE = 'write 03-slice/slices.json for this small change: usually one slice, its acceptance criteria and argv verify commands (skill: lockin-plan)';
 
 function summarize(events) {
   const count = (pred) => events.filter(pred).length;
@@ -95,25 +101,27 @@ export async function status({ flags, io }) {
     if (flags.brief && e.code === 'E_NO_RUN') { io.out('lockin: no active run. Start one: node factory/lockin.mjs new "<title>"'); return 0; }
     throw e;
   }
-  const idx = run.stage ? STAGES.indexOf(run.stage) + 1 : 7;
+  const total = run.stages.length;
+  const idx = run.stage ? run.stages.indexOf(run.stage) + 1 : total;
+  const nextText = run.lane === 'quick' && run.stageId === '03-slice' ? QUICK_SLICE : NEXT[run.stageId];
   if (flags.brief) {
     if (run.drift.length) { io.out(`lockin: run ${run.id} has DRIFT in ${run.drift.join(', ')}; run ${CLI} status`); return 0; }
     io.out(run.stage
-      ? `lockin: run ${run.id} at ${run.stageId} (${idx}/7). Next: ${NEXT[run.stageId]}. Gate: ${CLI} gate`
+      ? `lockin: run ${run.id} at ${run.stageId} (${idx}/${total}${run.lane === 'quick' ? ', quick lane' : ''}). Next: ${nextText}. Gate: ${CLI} gate`
       : `lockin: run ${run.id} is done. Start the next: ${CLI} new "<title>"`);
     return 0;
   }
   const proof = run.evidence('05-prove').filter((e) => e.type === 'proof').pop();
   if (flags.json) {
-    io.out(JSON.stringify({ run: run.id, title: run.meta.title, stage: run.stageId, next: NEXT[run.stageId] || null, proof: proof ? proof.hash : null, ...summarize(run.events) }, null, 2));
+    io.out(JSON.stringify({ run: run.id, title: run.meta.title, lane: run.lane, stage: run.stageId, next: nextText || null, proof: proof ? proof.hash : null, ...summarize(run.events) }, null, 2));
     return 0;
   }
   io.out(`run ${run.id}: "${run.meta.title}"`);
   if (run.drift.length) io.out(`DRIFT: ${run.drift.join(', ')} changed after passing their gate. Restore from git, or: ${CLI} rewind ${run.drift.slice().sort()[0]}`);
-  io.out(`stage ${run.stageId}${run.stage ? ` (${idx}/7)` : ''}`);
+  io.out(`stage ${run.stageId}${run.stage ? ` (${idx}/${total})` : ''}${run.lane === 'quick' ? ', quick lane' : ''}`);
   if (run.stage) {
     io.out(`folder ${rel(root, run.stageDir)}/`);
-    io.out(`next: ${NEXT[run.stageId]}`);
+    io.out(`next: ${nextText}`);
   }
   if (run.stageId === '04-build') {
     const locked = lockedSlices(run);
@@ -126,6 +134,9 @@ export async function status({ flags, io }) {
     }
   }
   if (proof) io.out(`proof ${proof.hash} (${proof.ok ? 'passed' : 'FAILED'})`);
+  if (proof && proof.ok && !proof.manifest && run.stageId === '06-ship') {
+    io.out(`note: this proof predates sealed manifests. To ship by commit SHA: ${CLI} rewind 05-prove, then prove again. A pull request URL ships it unverified.`);
+  }
   return 0;
 }
 
@@ -133,7 +144,7 @@ export async function gate({ flags, io }) {
   const { root, cfg, run } = setup(flags, io);
   if (!run.stage) { io.out(`run ${run.id} is done`); return 0; }
   const stage = run.stage;
-  const result = await validateStage(root, cfg, run);
+  const result = await validateStage(root, cfg, run, { env: io.env });
   if (!result.ok) {
     run.log({ type: 'gate_fail', stage: stage.id, failures: result.failures.length });
     io.err(`gate ${stage.id}: FAIL (${result.failures.length})`);
@@ -151,10 +162,11 @@ export async function gate({ flags, io }) {
   }
   const extra = {};
   if (result.info.slicesHash) extra.slicesHash = result.info.slicesHash;
+  if (result.info.holdoutHash) Object.assign(extra, { holdoutHash: result.info.holdoutHash, holdoutCount: result.info.holdoutCount });
   if (result.info.shipped) Object.assign(extra, { shipped: result.info.shipped, shipVerified: result.info.shipVerified });
   run.log({ type: 'gate_pass', stage: stage.id, artifactHash: artifactHash(run, stage), hashFormat: HASH_FORMAT, ...extra });
   if (result.info.shipped) io.out(`shipped: ${result.info.shipped} (${result.info.shipVerified ? 'commit verified against the proof' : 'pull request URL, NOT verified offline'})`);
-  const next = STAGES[STAGES.indexOf(stage) + 1];
+  const next = run.stages[run.stages.indexOf(stage) + 1];
   io.out(`gate ${stage.id}: PASS`);
   io.out(next ? `now at ${next.id}. next: ${NEXT[next.id]}` : `run ${run.id} complete.`);
   return 0;
@@ -164,7 +176,7 @@ export async function approve({ flags, io }) {
   const { root, cfg, run } = setup(flags, io);
   const stage = run.stage;
   if (!stage || !stage.human) throw new LockinError(`stage ${run.stageId} has no human approval step`, 'E_STAGE');
-  const result = await validateStage(root, cfg, run);
+  const result = await validateStage(root, cfg, run, { env: io.env });
   if (!result.ok) throw new LockinError(`gate ${stage.id} does not pass yet; nothing to approve`, 'E_GATE', `${CLI} gate`);
   let mode;
   if (io.isTTY) {
@@ -232,6 +244,30 @@ export async function prove({ flags, io }) {
     summary.push({ slice: s.id, ok: r.ok, results: r.results.map((x) => ({ argv: x.argv, code: x.code, stdout: x.stdout, stderr: x.stderr })) });
     ok = ok && r.ok;
   }
+  // Hidden scenarios committed at 03-slice: run against the same candidate, reported as pass/fail only, so
+  // nothing about them reaches whoever reads this output.
+  let holdout = null;
+  const hidden = committedHoldout(run);
+  if (hidden) {
+    const h = loadHoldout(root, io.env);
+    if (h.error) {
+      ok = false;
+      io.err(`hidden scenarios: ${h.error}`);
+    } else if (h.hash !== hidden.hash) {
+      ok = false;
+      io.err('hidden scenarios changed after the 03-slice gate committed to them; restore them, or rewind 03-slice to commit to the new set');
+    } else {
+      // Only counts are printed or logged: scenario names would hint at what they test.
+      let failed = 0;
+      for (const sc of h.scenarios) {
+        const r = await runSliceVerify(root, cfg, { verify: sc.verify.map((argv) => scenarioArgv(argv, h.dir)) });
+        if (!r.ok) failed++;
+      }
+      if (failed) ok = false;
+      io.out(`hidden scenarios: ${h.scenarios.length - failed}/${h.scenarios.length} pass${failed ? ' (the human runs them from LOCKIN_HOLDOUT to see which, and turns that into REWORK feedback)' : ''}`);
+      holdout = { hash: h.hash, passed: h.scenarios.length - failed, failed };
+    }
+  }
   const fp = treeFingerprint(root, cfg.fingerprintExclude, { gitIds });
   let changed = null;
   if (fp.hash !== before.hash) {
@@ -246,7 +282,7 @@ export async function prove({ flags, io }) {
   const manifestText = JSON.stringify(fp.entries);
   const manifestRel = `proofs/${fp.hash}.json`;
   writeText(path.join(run.dir, manifestRel), manifestText);
-  const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, manifest: manifestRel, manifestHash: sha256(manifestText), slices: summary, ...(changed ? { changedDuringProof: changed.slice(0, 50) } : {}) });
+  const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, manifest: manifestRel, manifestHash: sha256(manifestText), slices: summary, ...(holdout ? { holdout } : {}), ...(changed ? { changedDuringProof: changed.slice(0, 50) } : {}) });
   io.out(`proof ${rec.hash} ${ok ? 'PASSED' : 'FAILED'} over ${fp.files} files`);
   if (ok) io.out(`next: ${CLI} dispatch verifier. It inspects the real behavior against THIS proof (it must not run prove again), prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "${rec.hash}"`);
   return ok ? 0 : 1;

@@ -8,6 +8,8 @@
 - **Secrets and the proof.** `prove` fingerprints every file in the tree, git-ignored files included, and 06-ship requires the commit to hold every proven file. So credential files must be excluded, never committed: `.env` is excluded by default; add the rest (`.env.local`, `secrets/`, key files) to `fingerprintExclude` in `factory/config.json`. An entry ending in `/` excludes a folder; any other entry excludes exactly that path. The stored proof manifest records file hashes, never file contents.
 - **Git hooks.** The pre-commit hook runs `lockin check --staged`, which also fails when staged run evidence differs from what the checks read in the working tree. `hooks install` only replaces a hook lockin wrote; a hook of yours that already runs the check is left alone.
 
+- **Hidden scenarios** (`"holdout": true`) are commands too: they run from `LOCKIN_HOLDOUT`, a folder you own outside the repository, with your privileges. lockin refuses a holdout folder inside the repository.
+
 ## What lockin does not protect against
 - **A determined local user or agent with shell access.** Hooks are not a sandbox: the Claude Code guard pattern-matches commands and file paths, which stops the common routes, not every route. Ledgers are tamper-*evident* (a hash chain), not cryptographically authenticated. Approval needs a TTY, and an escape variable exists for scripted pipelines. Use your own OS sandbox, branch protection, and code review for adversarial settings.
 - **Prompt injection in the content agents read.** lockin scopes what each stage loads, and refuses context paths, stage contracts included, that leave the repo through `..` or symlinks. It doesn't sanitize content.
