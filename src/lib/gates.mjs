@@ -202,31 +202,84 @@ const HIDDEN_ELEMENTS = new Set(['template', 'script', 'style', 'noscript', 'tit
 const hiddenTag = (t) => { const { name, attrs } = tagParts(t); return HIDDEN_ELEMENTS.has(name) || ['hidden', 'style', 'popover'].some((a) => attrs.includes(a)); };
 
 /**
+ * The positions of plain "*" and "_" marks that render as emphasis, paired the CommonMark way: delimiter
+ * runs are left or right flanking by their neighbors, openers match the nearest closer of the same mark
+ * (rule of three included), and marks inside a link label pair only with each other. Every other mark
+ * stays visible. Code, autolinks, escapes and link brackets count as punctuation, as their source marks do.
+ */
+function emphasisMarks(out, kinds) {
+  const hidden = new Set();
+  const cls = (j) => {
+    if (j < 0 || j >= out.length) return 'ws';
+    if (kinds[j] !== 'p') return 'punct';
+    const u = out.charCodeAt(j);
+    const c = u >= 0xdc00 && u <= 0xdfff && j > 0 ? out.slice(j - 1, j + 1) : u >= 0xd800 && u <= 0xdbff ? out.slice(j, j + 2) : out[j];
+    if (/\s/u.test(c)) return 'ws';
+    return /[\p{P}\p{S}]/u.test(c) ? 'punct' : 'other';
+  };
+  const process = (list) => {
+    for (let ci = 0; ci < list.length; ) {
+      const c = list[ci];
+      if (!c.close || c.len === 0) { ci++; continue; }
+      let oi = ci - 1;
+      for (; oi >= 0; oi--) {
+        const o = list[oi];
+        if (o.dead || !o.open || o.len === 0 || o.ch !== c.ch) continue;
+        if ((o.close || c.open) && (o.orig + c.orig) % 3 === 0 && !(o.orig % 3 === 0 && c.orig % 3 === 0)) continue;
+        break;
+      }
+      if (oi < 0) { if (!c.open) c.dead = true; ci++; continue; }
+      const o = list[oi];
+      const use = o.len >= 2 && c.len >= 2 ? 2 : 1;
+      for (let k = 0; k < use; k++) { hidden.add(o.start + o.len - 1 - k); hidden.add(c.start + k); }
+      o.len -= use; c.start += use; c.len -= use;
+      for (let k = oi + 1; k < ci; k++) list[k].dead = true;
+      if (c.len === 0) ci++;
+    }
+  };
+  const runs = [];
+  const labels = [];
+  for (let i = 0; i < out.length; ) {
+    if (kinds[i] === 'l' && out[i] === '[') { labels.push(runs.length); i++; continue; }
+    if (kinds[i] === 'l' && out[i] === ']') { if (labels.length) { const m = labels.pop(); process(runs.slice(m)); runs.length = m; } i++; continue; }
+    if (kinds[i] !== 'p' || (out[i] !== '*' && out[i] !== '_')) { i++; continue; }
+    let j = i;
+    while (j < out.length && kinds[j] === 'p' && out[j] === out[i]) j++;
+    const before = cls(i - 1);
+    const after = cls(j);
+    const lf = after !== 'ws' && (after !== 'punct' || before !== 'other');
+    const rf = before !== 'ws' && (before !== 'punct' || after !== 'other');
+    const star = out[i] === '*';
+    runs.push({ ch: out[i], start: i, len: j - i, orig: j - i,
+      open: star ? lf : lf && (!rf || before === 'punct'), close: star ? rf : rf && (!lf || after === 'punct') });
+    i = j;
+  }
+  process(runs);
+  return hidden;
+}
+
+/**
  * The reason after a retro item's last eligible "prose:" marker, or null. The marker is plain text (never
  * code-span content or an autolink address), starts the visible text or follows a visible space or tab,
  * and its reason is the visible text after that same marker, holding a letter or digit and no other marker.
+ * Link brackets and the emphasis marks that pair (emphasisMarks) show nothing, on either side of the marker.
  */
 export function proseReason(item) {
   const { out, kinds } = visibleScan(item);
+  const hidden = emphasisMarks(out, kinds);
+  const shown = (j) => kinds[j] !== 'l' && !hidden.has(j);
   const re = /prose:/gi;
   let at = -1;
-  let emphasized = false;
   for (let m = re.exec(out); m; m = re.exec(out)) {
     const k = m.index;
-    // A plain "*" or "_" before the marker shows nothing only when the same mark closes it later on the line.
-    const closes = (c) => { for (let j = k + 6; j < out.length; j++) if (kinds[j] === 'p' && out[j] === c) return true; return false; };
     let b = k - 1;
-    let em = false;
-    // A link bracket or a paired emphasis mark shows nothing: "*[prose: why](u)*" follows a space;
-    // "x**prose:**" still follows x, and an unmatched "*prose:" follows a visible asterisk.
-    while (b >= 0 && (kinds[b] === 'l' || (kinds[b] === 'p' && (out[b] === '*' || out[b] === '_') && closes(out[b])))) { if (kinds[b] === 'p') em = true; b--; }
-    if (kinds.slice(k, k + 6) === 'pppppp' && (b < 0 || out[b] === ' ' || out[b] === '\t')) { at = k; emphasized = em; }
+    while (b >= 0 && !shown(b)) b--;
+    if (kinds.slice(k, k + 6) === 'pppppp' && (b < 0 || out[b] === ' ' || out[b] === '\t')) at = k;
   }
   if (at < 0) return null;
-  let reason = ''; // link brackets show nothing; out and kinds share UTF-16 offsets
-  for (let j = at + 6; j < out.length; j++) if (kinds[j] !== 'l') reason += out[j];
+  let reason = ''; // out and kinds share UTF-16 offsets
+  for (let j = at + 6; j < out.length; j++) if (shown(j)) reason += out[j];
   reason = reason.trim();
-  if (emphasized) reason = reason.replace(/[*_]+$/, '').trim(); // the closing emphasis mark shows nothing
   // Emphasis and link punctuation are not rendered: a reason that still reads as another marker once they
   // are dropped ("**prose:**", "[](/u)prose:") is ambiguous and refused.
   if (/prose\s*:/i.test(reason.replace(/[*_~[\]`\\<>]/g, ''))) return null;
