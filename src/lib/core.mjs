@@ -25,6 +25,12 @@ export function readMarkdown(p) {
   return fs.readFileSync(p, 'utf8');
 }
 
+/** Read a text file raw and normalize its line endings once (see splitLines). Null when missing. */
+export function readNormalized(p) {
+  const raw = readMarkdown(p);
+  return raw === null ? null : splitLines(raw).join('\n');
+}
+
 export function readJson(p) {
   const text = readText(p);
   if (text === null) return null;
@@ -363,14 +369,21 @@ const exactName = (name) => String(name).replace(/\s+/g, ' ').trim().toLowerCase
  * marker, or five or more columns of padding, which make the content an indented code block).
  */
 export function listItemText(line) {
+  if (THEMATIC.test(expandTabs(line))) return null; // "* * *" is a rule, not an item
   const m = expandTabs(line).match(/^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:( {1,4})(?! )([\s\S]*)|[ \t]*)$/);
   if (!m) return null;
   return m[1] ? m[2].trimEnd() : '';
 }
 
-/** True when a block holds prose a reader sees: a line that is not indented code or a link reference definition. */
+/** A thematic break: three or more of one of "-", "*", "_" (spaces between allowed), at 0-3 columns. */
+const THEMATIC = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+
+/**
+ * True when a block holds prose a reader sees: a line at 0-3 columns (not indented code), not a thematic
+ * break, with a letter or digit. (Link reference definitions are refused in governed documents.)
+ */
 export function hasProse(text) {
-  return String(text || '').split('\n').some((l) => l.trim() && /^ {0,3}\S/.test(expandTabs(l)) && !/^ {0,3}\[[^\]]+\]:/.test(l));
+  return String(text || '').split('\n').some((l) => /^ {0,3}\S/.test(expandTabs(l)) && !THEMATIC.test(expandTabs(l)) && /[\p{L}\p{N}]/u.test(l));
 }
 
 function expandTabs(line) {
@@ -447,7 +460,7 @@ export function listItems(text) {
     .map(listItemText) // every character, a pasted line separator too; indented code is not an item
     .filter(Boolean)
     .map((t) => t.trim())
-    .filter(Boolean);
+    .filter((t) => /[\p{L}\p{N}]/u.test(t)); // an item a reader sees says something
 }
 
 export const PLACEHOLDER = /\b(TBD|TODO|FIXME|XXX)\b|\bOPEN:/;

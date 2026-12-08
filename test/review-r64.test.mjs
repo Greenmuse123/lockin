@@ -35,7 +35,8 @@ test('R64-1: contract metadata delimiters are whole lines', async () => {
   const empty = await repo();
   const body = read(empty, FILE).replace(/^---\n[\s\S]*?\n---\n/, '');
   write(empty, FILE, `---\n---\n${body}`);
-  assert.doesNotMatch((await cli(empty, ['check'])).out, /contracts-valid.*FAIL|front matter/);
+  const k0 = await cli(empty, ['check']);
+  assert.equal(k0.code, 0, k0.out + k0.err); // R65: the exit code itself, not a pattern over the report
   assert.equal((await cli(empty, ['new', 'greeting'])).code, 0);
   const c = await cli(empty, ['context']);
   assert.equal(c.code, 0, c.err);
@@ -44,6 +45,7 @@ test('R64-1: contract metadata delimiters are whole lines', async () => {
   write(eof, FILE, '---\nstage: 01-grill\nrole: griller\n---');
   assert.equal((await cli(eof, ['new', 'greeting'])).code, 0);
   const e = await cli(eof, ['context']);
+  assert.equal(e.code, 0, e.err); // R65: a refused closer at EOF must fail here, not pass on empty output
   assert.doesNotMatch(e.out, /role: griller/);
 });
 
@@ -71,7 +73,8 @@ test('R64-4: indented code or a link definition alone is not a non-empty spec se
   for (const body of ['\n    No greeting exists.', '[spec]: https://example.org/']) {
     const s = await specGate(SPEC.replace('No greeting exists.', body));
     assert.equal(s.code, 1, body);
-    assert.match(s.err, /needs a non-empty "## Problem" section/, body);
+    // Since R65 a link reference definition is refused outright.
+    assert.match(s.err, /needs a non-empty "## Problem" section|link reference definition is invisible/, body);
   }
 });
 

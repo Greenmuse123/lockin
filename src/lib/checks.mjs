@@ -56,15 +56,18 @@ export function builtinChecks(cfg) {
       why: 'Every stage contract must parse and stay inside its byte budget.',
       builtin: true,
       run(root) {
-        const dir = factoryPath(root, 'stages');
-        if (!fs.existsSync(dir)) return { ok: false, message: 'factory/stages missing' };
+        // Every stage's contract, resolved inside the repo the way `context` resolves it (a link outside refused).
         const problems = [];
-        for (const d of fs.readdirSync(dir)) {
-          const p = path.join(dir, d, 'CONTEXT.md');
-          if (!fs.existsSync(p)) { problems.push(`${d}: CONTEXT.md missing`); continue; }
-          const bytes = fs.statSync(p).size;
+        for (const { id: d } of STAGES) {
+          let p;
+          try {
+            p = insideRoot(root, `${FACTORY_DIR}/stages/${d}/CONTEXT.md`);
+          } catch (e) { problems.push(`${d}: ${e.message}`); continue; }
+          const text = readMarkdown(p);
+          if (text === null) { problems.push(`${d}: CONTEXT.md missing`); continue; }
+          const bytes = Buffer.byteLength(text);
           if (bytes > cfg.budgets.contractBytes) problems.push(`${d}: ${bytes} bytes > ${cfg.budgets.contractBytes}`);
-          try { parseFrontMatter(readMarkdown(p)); } catch (e) { problems.push(`${d}: ${e.message}`); }
+          try { parseFrontMatter(text); } catch (e) { problems.push(`${d}: ${e.message}`); }
         }
         return { ok: problems.length === 0, message: problems.length ? problems.join('; ') : 'all contracts parse and fit budget' };
       },

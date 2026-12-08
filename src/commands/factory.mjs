@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, sha256, parseFrontMatter, readJson, readMarkdown, readText, requireRoot, writeJson, writeText,
+  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, sha256, parseFrontMatter, readJson, readMarkdown, readNormalized, readText, requireRoot, writeJson, writeText,
 } from '../lib/core.mjs';
 import { DEFAULT_CONFIG, LANES, assertNoDrift, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
 import { appendEvent } from '../lib/ledger.mjs';
@@ -434,7 +434,7 @@ function collectInput(root, runDir, spec, skip = () => false, failed = () => fal
       .flatMap((rel) => {
         // A child the kernel cannot look up (a link loop, a dangling link) is missing: left out of an optional
         // folder, reported by name for a required one. A child linked into a skipped stage is left out.
-        const text = failed(rel) ? null : skip(rel) ? undefined : readText(insideRoot(root, rel));
+        const text = failed(rel) ? null : skip(rel) ? undefined : readNormalized(insideRoot(root, rel));
         if (text === undefined) return [];
         if (text === null) {
           if (optional) return [];
@@ -443,7 +443,7 @@ function collectInput(root, runDir, spec, skip = () => false, failed = () => fal
         return [{ rel, text }];
       });
   }
-  return [{ rel: relPath, text: readText(abs) }];
+  return [{ rel: relPath, text: readNormalized(abs) }];
 }
 
 /** The scoped context for a stage: its contract plus exactly the inputs it declares. */

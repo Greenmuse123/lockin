@@ -180,6 +180,7 @@ export function stripCodeSpans(s) {
   let out = '';
   let i = 0;
   while (i < s.length) {
+    if (s[i] === '\\' && i + 1 < s.length) { out += s.slice(i, i + 2); i += 2; continue; } // an escape, never an opener
     if (s[i] !== '`') { out += s[i++]; continue; }
     let j = i;
     while (s[j] === '`') j++;
@@ -203,9 +204,14 @@ function onlyOnce(md, file, names, fail) {
   const { code, delims } = headings(md);
   splitLines(md).forEach((l, i) => {
     if (code.has(i) || delims.has(i)) return;
+    const content = l.replace(/^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*/, ''); // after quote and list markers
     if (stripCodeSpans(l).includes('<!--')) fail(`${file}:${i + 1}: an HTML comment hides text from a reader; delete it (or quote "<!--" in a code span)`);
-    else if (/^ {0,3}<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)/.test(l.replace(/^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*/, ''))) {
+    else if (/^ {0,3}(?:<[!?]|<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$))/.test(content)) {
       fail(`${file}:${i + 1}: an HTML block is not read as Markdown; write plain Markdown (a fence for an example)`);
+    } else if (/^ {0,3}\[(?:[^\]\\]|\\.)+\]:/.test(content)) {
+      fail(`${file}:${i + 1}: a link reference definition is invisible to a reader; write the link inline`);
+    } else if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(content) && /<[!?/A-Za-z]|\[|`/.test(content)) {
+      fail(`${file}:${i + 1}: a heading in a governed document is plain text (no links, HTML or code)`);
     }
   });
   // Underlined (Setext) headings are refused outright: what is a heading is then decided by "#" lines.
