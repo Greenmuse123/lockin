@@ -129,7 +129,27 @@ export function listRuns(root) {
     .readdirSync(dir, { withFileTypes: true })
     .filter((d) => d.isDirectory() && /^\d{3,}-/.test(d.name))
     .map((d) => d.name)
-    .sort();
+    .sort((a, b) => parseInt(a, 10) - parseInt(b, 10) || (a < b ? -1 : a > b ? 1 : 0)); // 999 before 1000
+}
+
+/**
+ * The path of a proof manifest under the run folder, refused when its folder or the file itself is a link
+ * (dangling or not): its bytes must live in the run, and prove must never write through a link.
+ */
+export function manifestFile(run, rel) {
+  const parts = String(rel).split(/[\\/]/).filter(Boolean);
+  if (!parts.length || parts.some((s) => s === '..' || s === '.')) throw new LockinError(`proof manifest path is not plain: ${rel}`, 'E_PATH');
+  for (let i = 1; i <= parts.length; i++) {
+    const p = path.join(run.dir, ...parts.slice(0, i));
+    const st = fs.lstatSync(p, { throwIfNoEntry: false });
+    if (st && st.isSymbolicLink()) throw new LockinError(`proof manifest ${rel} is reached through a link (${parts.slice(0, i).join('/')}); run evidence must be regular files in real folders`, 'E_PATH', 'replace the link with a copy of its content, or prove again');
+  }
+  return path.join(run.dir, ...parts);
+}
+
+/** A proof manifest's text, or null when it is missing. Links are refused (manifestFile). */
+export function readManifest(run, rel) {
+  return readText(manifestFile(run, rel));
 }
 
 export function slugify(title) {
@@ -147,11 +167,18 @@ export function createRun(root, title, { lane = 'full' } = {}) {
   if (!LANES[lane]) throw new LockinError(`unknown lane "${lane}"`, 'E_USAGE');
   if (!title || !title.trim()) throw new LockinError('a run needs a title', 'E_USAGE', 'lockin new "add password reset"');
   const runs = listRuns(root);
-  const next = runs.length ? parseInt(runs[runs.length - 1], 10) + 1 : 1;
+  const next = runs.reduce((max, r) => Math.max(max, parseInt(r, 10)), 0) + 1;
   const id = `${String(next).padStart(3, '0')}-${slugify(title)}`;
   // factory/runs linked to shared storage is refused before anything is written there.
   const dir = insideRoot(root, path.join(FACTORY_DIR, 'runs', id));
   readCurrent(root); // refuses a CURRENT that is a link before anything is written
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  try {
+    fs.mkdirSync(dir); // exclusive: an existing run is never reused or overwritten
+  } catch (e) {
+    if (e.code === 'EEXIST') throw new LockinError(`run folder ${id} already exists`, 'E_RUN_EXISTS', 'lockin status --all');
+    throw e;
+  }
   for (const s of STAGES) fs.mkdirSync(path.join(dir, s.id), { recursive: true });
   writeJson(path.join(dir, 'run.json'), { id, title: title.trim(), created: new Date().toISOString(), ...(lane === 'full' ? {} : { lane }) });
   appendEvent(path.join(dir, 'ledger.ndjson'), { type: 'run_created', run: id, title: title.trim(), ...(lane === 'full' ? {} : { lane }) });

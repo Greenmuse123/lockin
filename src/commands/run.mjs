@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { LockinError, findRoot, requireRoot, sha256, writeText } from '../lib/core.mjs';
-import { HASH_FORMAT, STAGES, assertNoDrift, createRun, listRuns, loadConfig, openRun, stageById, stagesFor } from '../lib/factory.mjs';
+import { HASH_FORMAT, STAGES, assertNoDrift, createRun, listRuns, loadConfig, manifestFile, openRun, stageById, stagesFor } from '../lib/factory.mjs';
 import { readLedger } from '../lib/ledger.mjs';
 import {
   approvalFor, artifactHash, isRed, lockedSlices, orderSlices, runSliceVerify, validateStage,
@@ -123,7 +123,7 @@ export async function status({ flags, io }) {
     io.out(`folder ${rel(root, run.stageDir)}/`);
     io.out(`next: ${nextText}`);
   }
-  if (run.stageId === '04-build') {
+  if (run.stageId === '04-build' && !run.drift.includes('03-slice')) { // a drifted slices.json is not reopened
     const locked = lockedSlices(run);
     if (!locked.error) {
       for (const s of orderSlices(locked.slices)) {
@@ -309,7 +309,7 @@ export async function prove({ flags, io }) {
   // The manifest is what 06-ship compares a commit against; the ledger keeps its hash so it can't be swapped.
   const manifestText = JSON.stringify(fp.entries);
   const manifestRel = `proofs/${fp.hash}.json`;
-  writeText(path.join(run.dir, manifestRel), manifestText);
+  writeText(manifestFile(run, manifestRel), manifestText); // never through a linked proofs folder or file
   const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, manifest: manifestRel, manifestHash: sha256(manifestText), slices: summary, ...(holdout ? { holdout } : {}), ...(changed ? { changedDuringProof: changed.slice(0, 50) } : {}) });
   io.out(`proof ${rec.hash} ${ok ? 'PASSED' : 'FAILED'} over ${fp.files} files`);
   if (ok) io.out(`next: ${CLI} dispatch verifier. It inspects the real behavior against THIS proof (it must not run prove again), prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "${rec.hash}"`);

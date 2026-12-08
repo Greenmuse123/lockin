@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { insideRoot, listItems, placeholders, readJson, readText, section, sha256 } from './core.mjs';
-import { builderDispatches, bundleHash, lastBuilderDispatch, normalizeModel, recordedHashMatches } from './factory.mjs';
+import { builderDispatches, bundleHash, lastBuilderDispatch, normalizeModel, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
 import { checkFiles, loadCheck, runAllChecks, selfTest } from './checks.mjs';
@@ -315,8 +315,11 @@ const VALIDATORS = {
     const url = md.match(/https:\/\/\S+\/(pull|merge_requests)\/\d+/);
     if (sha) {
       // Compare the commit with the manifest stored at proof time: git objects only, no second read of the tree.
-      const text = proof.manifest ? readText(path.join(run.dir, proof.manifest)) : null;
-      if (text === null) fail(proof.manifest ? `the proof manifest ${proof.manifest} is missing; restore it from git` : 'this proof predates sealed manifests, so no commit can be verified against it: rewind 05-prove and prove again, or ship with a pull request URL (recorded as unverified)');
+      let text = null;
+      let linked = null;
+      try { text = proof.manifest ? readManifest(run, proof.manifest) : null; } catch (e) { linked = e.message; }
+      if (linked) fail(linked);
+      else if (text === null) fail(proof.manifest ? `the proof manifest ${proof.manifest} is missing; restore it from git` : 'this proof predates sealed manifests, so no commit can be verified against it: rewind 05-prove and prove again, or ship with a pull request URL (recorded as unverified)');
       else if (sha256(text) !== proof.manifestHash) fail('the stored proof manifest was edited; prove again');
       else {
         const drift = commitDrift(root, sha, JSON.parse(text), cfg.fingerprintExclude);

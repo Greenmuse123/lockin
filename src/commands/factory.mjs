@@ -248,6 +248,13 @@ function skippedInput(dir, declared, target) {
   if (declared !== null && underSkipped(dir, declared)) return true;
   if (target === null) return false;
   if (underSkipped(dir, target)) return true;
+  // A link chain (docs/x -> {run}/02-spec/spec.md -> archive/spec.md): every hop is compared, not just the end.
+  for (let p = target, hops = 0; hops < 40; hops++) {
+    let next;
+    try { if (!fs.lstatSync(p).isSymbolicLink()) break; next = path.resolve(path.dirname(p), fs.readlinkSync(p)); } catch { break; }
+    if (underSkipped(dir, next)) return true;
+    p = next;
+  }
   // A file linked straight into the skipped folder: compare where it really is, not its alias's parents.
   let real = null;
   try { real = kernelPath(target); } catch { /* not comparable */ }

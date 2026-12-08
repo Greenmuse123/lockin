@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { FACTORY_DIR, insideRoot, parseFrontMatter, readText, sha256, writeText } from './core.mjs';
 import { readLedger, verifyChain } from './ledger.mjs';
-import { STAGES, factoryPath, ledgerStartProblem, listRuns, openRun, readCurrent, runsDir } from './factory.mjs';
+import { STAGES, factoryPath, ledgerStartProblem, listRuns, openRun, readCurrent, readManifest, runsDir } from './factory.mjs';
 
 export const STUB_MARKER = 'LOCKIN_STUB';
 /**
@@ -111,7 +111,7 @@ export function builtinChecks(cfg) {
             const proof = passAt < 0 ? null : ev.slice(0, passAt).filter((e) => e.type === 'proof').pop();
             // A proof from before sealed manifests has nothing to check here; 06 explains its options.
             if (proof && proof.manifest) {
-              const text = readText(path.join(run.dir, proof.manifest));
+              const text = readManifest(run, proof.manifest); // a linked manifest is refused
               if (text === null) drifted.push(`${id}: proof manifest ${proof.manifest} is missing`);
               else if (sha256(text) !== proof.manifestHash) drifted.push(`${id}: proof manifest ${proof.manifest} was edited`);
             }

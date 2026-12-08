@@ -90,6 +90,12 @@ test('R40-4: a CURRENT that is a link is refused, dangling or not, by new, statu
   assert.notEqual(c.code, 0);
   assert.match(c.out + c.err, /ledgers-intact .*CURRENT (must be a regular file|$)|outside the repo root.*CURRENT/m);
   assert.doesNotMatch(c.out + c.err, /OUTSIDE-POINTER/);
+  // R41 review: a valid run id behind the link is still refused, so run selection itself is tested.
+  fs.writeFileSync(path.join(shared, 'pointer.txt'), '001-first\n');
+  assert.ok(fs.existsSync(path.join(dir, 'factory', 'runs', '001-first')), 'the pointer names a real local run');
+  const v = await cli(dir, ['status']);
+  assert.notEqual(v.code, 0);
+  assert.match(v.err, /CURRENT/);
 });
 
 test('R40-5: a gate refused for a linked artifact records its gate_fail', async (t) => {
