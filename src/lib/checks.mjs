@@ -1,4 +1,5 @@
 // Corrections-as-checks. A lesson that can be checked lives here as code, not as prose.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -69,17 +70,43 @@ export function builtinChecks(cfg) {
           try {
             const run = openRun(root, id);
             if (run.drift.length) drifted.push(`${id}: ${run.drift.join(', ')}`);
-          } catch {
-            /* a broken chain is reported by ledgers-intact */
+          } catch (e) {
+            // A run that can't be opened can't be inspected, and that is a failure, not a pass.
+            drifted.push(`${id}: cannot be inspected (${e.message})`);
           }
         }
         return {
           ok: drifted.length === 0,
-          message: drifted.length ? `changed after their gate passed (restore, or lockin rewind): ${drifted.join('; ')}` : 'every passed artifact matches its gate',
+          message: drifted.length ? `not intact (restore, or lockin rewind): ${drifted.join('; ')}` : 'every passed artifact matches its gate',
         };
       },
     },
   ];
+}
+
+/**
+ * For the pre-commit hook: git commits the index, so the run evidence in the index must be what the
+ * other checks just read from the working tree.
+ */
+export function stagedCheck() {
+  return {
+    id: 'runs-staged-as-checked',
+    why: 'A commit stores the index; an edited artifact staged and then restored in the working tree would slip past a working-tree check.',
+    builtin: true,
+    run(root) {
+      let out;
+      try {
+        out = execFileSync('git', ['diff', '--name-only', '-z', '--', 'factory/runs'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+      } catch {
+        return { ok: false, message: 'could not compare the index with the working tree (is this a git repository?)' };
+      }
+      const differ = out.split('\0').filter(Boolean);
+      return {
+        ok: differ.length === 0,
+        message: differ.length ? `staged run files differ from the working tree; stage or restore them: ${differ.slice(0, 3).join(', ')}` : 'staged run evidence matches what was checked',
+      };
+    },
+  };
 }
 
 export function checkFiles(root) {
@@ -137,9 +164,9 @@ export async function selfTest(check) {
 }
 
 /** Run every check. Returns [{ id, ok, message, builtin, selfTest? }]. */
-export async function runAllChecks(root, cfg, { withSelfTest = false } = {}) {
+export async function runAllChecks(root, cfg, { withSelfTest = false, staged = false } = {}) {
   const results = [];
-  for (const c of builtinChecks(cfg)) results.push({ id: c.id, builtin: true, ...normalizeResult(c.run(root)) });
+  for (const c of [...builtinChecks(cfg), ...(staged ? [stagedCheck()] : [])]) results.push({ id: c.id, builtin: true, ...normalizeResult(c.run(root)) });
   for (const file of checkFiles(root)) {
     let check;
     try {

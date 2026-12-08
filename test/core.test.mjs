@@ -93,7 +93,7 @@ test('config validation rejects wrong types and out-of-range values', () => {
   assert.throws(() => validateConfig(cfg({ independence: 'yes' })), /independence/);
   assert.throws(() => validateConfig(cfg({ requireDispatchedVerifier: 0 })), /requireDispatchedVerifier/);
   assert.throws(() => validateConfig(cfg({ verifyTimeoutSec: -1 })), /verifyTimeoutSec/);
-  assert.throws(() => validateConfig(cfg({ fingerprintExclude: ['dist'] })), /fingerprintExclude/);
+  assert.throws(() => validateConfig(cfg({ fingerprintExclude: ['../dist'] })), /fingerprintExclude/);
   assert.throws(() => validateConfig(cfg({ maxProseLessonsPerRun: 1.5 })), /maxProseLessonsPerRun/);
   assert.doesNotThrow(() => validateConfig(cfg({})));
 });

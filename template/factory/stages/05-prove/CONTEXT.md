@@ -11,7 +11,7 @@ inputs:
 You are not the builder. Assume nothing the builder said is true.
 
 ## Process
-1. `node factory/lockin.mjs prove` re-runs every slice and fingerprints the tree. Note the proof hash it prints.
+1. `prove` already ran before you were dispatched; the proof hash is in your prompt. Do not run `prove` yourself: your verdict counts only for the proof you were dispatched for.
 2. Check each acceptance criterion against the **real artifact**: run the program, call the endpoint, read the actual output. A test passing is necessary, not sufficient.
 3. Look for what the slices missed: unhandled inputs, error paths, criteria nobody tested.
 4. Any code change makes the proof stale. Send it back (REWORK); don't fix it yourself.

@@ -1,6 +1,7 @@
 // Run lifecycle: new, status, gate, approve, verify, prove.
+import fs from 'node:fs';
 import path from 'node:path';
-import { LockinError, findRoot, requireRoot } from '../lib/core.mjs';
+import { LockinError, findRoot, requireRoot, sha256, writeText } from '../lib/core.mjs';
 import { HASH_FORMAT, STAGES, assertNoDrift, createRun, listRuns, loadConfig, openRun, stageById } from '../lib/factory.mjs';
 import { readLedger } from '../lib/ledger.mjs';
 import {
@@ -227,10 +228,14 @@ export async function prove({ flags, io }) {
     summary.push({ slice: s.id, ok: r.ok, results: r.results.map((x) => ({ argv: x.argv, code: x.code, stdout: x.stdout, stderr: x.stderr })) });
     ok = ok && r.ok;
   }
-  const fp = treeFingerprint(root, cfg.fingerprintExclude);
-  const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, slices: summary });
+  const fp = treeFingerprint(root, cfg.fingerprintExclude, { gitIds: fs.existsSync(path.join(root, '.git')) });
+  // The manifest is what 06-ship compares a commit against; the ledger keeps its hash so it can't be swapped.
+  const manifestText = JSON.stringify(fp.entries);
+  const manifestRel = `proofs/${fp.hash}.json`;
+  writeText(path.join(run.dir, manifestRel), manifestText);
+  const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, manifest: manifestRel, manifestHash: sha256(manifestText), slices: summary });
   io.out(`proof ${rec.hash} ${ok ? 'PASSED' : 'FAILED'} over ${fp.files} files`);
-  if (ok) io.out(`next: ${CLI} dispatch verifier. The verifier inspects the real behavior, prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "${rec.hash}"`);
+  if (ok) io.out(`next: ${CLI} dispatch verifier. It inspects the real behavior against THIS proof (it must not run prove again), prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "${rec.hash}"`);
   return ok ? 0 : 1;
 }
 

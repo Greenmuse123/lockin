@@ -48,19 +48,26 @@ export function unwrapNpmShim(shimPath) {
   } catch {
     return null;
   }
-  // Only the exact form npm's cmd-shim writes: the interpreter is node, and the script is followed by
-  // nothing but %*. Any other wrapper (fixed flags, another interpreter) keeps the restricted cmd.exe path.
-  const lines = text.split(/\r?\n/);
-  const interp = lines.some((l) => /^\s*SET\s+"_prog=(node|%dp0%\\node\.exe)"\s*$/i.test(l));
-  if (!interp) return null;
-  const runs = lines.filter((l) => l.includes('%*'));
-  if (runs.length !== 1) return null;
-  const m = runs[0].match(/(?:^|&)\s*"%_prog%"\s+"%dp0%\\([^"%]+\.[cm]?js)"\s+%\*\s*$/i);
+  // Only the complete template npm's cmd-shim writes, line for line: node (or the node.exe beside the
+  // shim) runs one script with nothing but %*. Anything else (fixed flags, environment changes, another
+  // interpreter, extra commands) keeps the restricted cmd.exe path.
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const last = lines.pop();
+  if (lines.length !== NPM_SHIM_HEAD.length || lines.some((l, i) => l.toLowerCase() !== NPM_SHIM_HEAD[i].toLowerCase())) return null;
+  const m = String(last).match(/^endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & "%_prog%" {1,2}"%dp0%\\([^"%!^&|<>()]+\.[cm]?js)" %\*$/i);
   if (!m) return null;
-  const rel = m[1];
-  const script = path.join(path.dirname(shimPath), ...rel.split('\\'));
-  return fs.existsSync(script) ? script : null;
+  const dir = path.dirname(shimPath);
+  const script = path.join(dir, ...m[1].split('\\'));
+  if (!fs.existsSync(script)) return null;
+  // The shim prefers a node.exe next to itself; otherwise it runs whatever "node" is on PATH.
+  const local = path.join(dir, 'node.exe');
+  return { script, node: fs.existsSync(local) ? local : null };
 }
+
+const NPM_SHIM_HEAD = [
+  '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0',
+  'IF EXIST "%dp0%\\node.exe" (', 'SET "_prog=%dp0%\\node.exe"', ') ELSE (', 'SET "_prog=node"', 'SET PATHEXT=%PATHEXT:;.JS;=;%', ')',
+];
 
 /** Build the actual spawn call. */
 export function planSpawn(argv, env = process.env, cwd = process.cwd()) {
@@ -77,8 +84,12 @@ export function planSpawn(argv, env = process.env, cwd = process.cwd()) {
   }
   const display = argv.join(' ');
   if (_platform.win32 && /\.(cmd|bat)$/i.test(resolved)) {
-    const script = unwrapNpmShim(resolved);
-    if (script) return { file: process.execPath, args: [script, ...args], verbatim: false, display };
+    const shim = unwrapNpmShim(resolved);
+    if (shim) {
+      const onPath = resolveCommand('node', env, cwd);
+      const node = shim.node || (onPath && !/\.(cmd|bat)$/i.test(onPath) ? onPath : process.execPath);
+      return { file: node, args: [shim.script, ...args], verbatim: false, display };
+    }
     // A non-npm batch file can only run through cmd.exe, so nothing shell-active may reach it.
     if (/["%!^&|<>()]/.test(resolved)) {
       throw new LockinError(`refusing to run a .cmd/.bat file whose path has shell metacharacters: ${resolved}`, 'E_UNSAFE_ARG');

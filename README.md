@@ -34,7 +34,7 @@ lockin is not affiliated with or endorsed by any of them. See [DOCTRINE.md](DOCT
 cd your-repo
 npx github:OWNER/lockin init                      # installs AGENTS.md + factory/ (never overwrites your files)
 node factory/lockin.mjs doctor                    # checks node, config, models on PATH, hooks
-node factory/lockin.mjs hooks install             # git pre-commit + Claude Code guard hooks
+node factory/lockin.mjs hooks install             # git pre-commit (check --staged) + Claude Code guard hooks
 node factory/lockin.mjs doctor --smoke            # optional: pings each configured model for real
 ```
 
@@ -119,13 +119,13 @@ lockin's whole point is not overclaiming, so here is the line:
 |---|---|---|
 | Stages run in order; gates are deterministic | **Enforced** | stage position is derived from the ledger; tests in `test/e2e.test.mjs` |
 | Test-first (RED before GREEN) per slice | **Enforced** (that a failing run happened) | recorded verify events; it can't judge whether the test is *good* |
-| Proof matches the code that ships | **Enforced** | fingerprint of every file in the tree (content, executable bit, symlink target, submodule commit), git-ignored files included, minus `fingerprintExclude` (`.git/`, `node_modules/`, `factory/runs/`, common caches); an unreadable folder fails the proof; the 06 gate compares the named commit to that same manifest using git's own blob ids |
+| Proof matches the code that ships | **Enforced** | fingerprint of every file in the tree (content, executable bit, symlink target, submodule commit), git-ignored files included, minus `fingerprintExclude` (`.git`, `node_modules/`, `factory/runs/`, common caches, `.env`; an entry ending in `/` is a folder, any other entry is an exact path); files inside submodules are covered too; an unreadable folder fails the proof; the manifest is stored and sealed at proof time, and the 06 gate compares the named commit to it using git objects only, recursing into submodules |
 | Passed stages stay passed only while their artifacts are unchanged | **Enforced** | artifact hashes per gate; drift blocks every command until restored or `rewind` |
 | Verify commands can't be swapped after review | **Enforced** | `slices.json` hash locked at the 03 gate |
 | Ledgers aren't silently edited | **Tamper-evident** | sha256 hash chain; anyone with write access *can* recompute it, which is why humans approve |
 | The verdict is the verifier's, not the builder's | **Enforced** (that the dispatched process said it) | the decision is parsed from the verifier dispatch transcript and recorded in the ledger; `verdict.json` must match it |
 | Builder and verifier are different models | **Advisory** | compares declared and dispatched model names; a backend can't attest which model really answered |
-| Agents can't approve, bypass hooks, or edit evidence | **Best-effort in Claude Code; advisory elsewhere** | the PreToolUse guard (Bash, PowerShell, and file tools; exec form, blocks on failure, needs Claude Code 2.1.295+) catches the common routes: `approve`, `--no-verify`, `-n`, `core.hooksPath`, force-push, and writes to ledgers, config, the vendored tool, its launcher `factory/lockin.mjs`, hook settings, and git hooks. `doctor` flags an edited guard entry and `hooks install` repairs it. It pattern-matches commands, so a determined agent can find a way around it. Approve also needs a TTY. A hook is not an OS sandbox |
+| Agents can't approve, bypass hooks, or edit evidence | **Best-effort in Claude Code; advisory elsewhere** | the PreToolUse guard (Bash, PowerShell, and file tools; exec form, blocks on failure, needs Claude Code 2.1.295+) catches the common routes: `approve`, `--no-verify`, `-n`, `core.hooksPath`, force-push, and writes to ledgers, config, the vendored tool, its launcher `factory/lockin.mjs`, hook settings, and git hooks (including the folder `core.hooksPath` points to). `doctor` flags an edited guard entry (any changed or extra key) and `hooks install` repairs it. It pattern-matches commands, so a determined agent can find a way around it. Approve also needs a TTY. A hook is not an OS sandbox |
 | Artifacts are *correct* | **Not claimed** | gates check form and evidence; the grill and prove approvals are where humans judge truth |
 | Context budgets | **Enforced** (bytes) | `context` fails over `budgets.contextBytes`; token counts shown are estimates (chars/4) |
 

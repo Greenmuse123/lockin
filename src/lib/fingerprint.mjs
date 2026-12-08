@@ -1,17 +1,30 @@
-// Content fingerprint of the working tree, so proof can be rejected once anything changes.
-// Walks the real tree (git-ignored build outputs included); only `fingerprintExclude` prefixes are skipped.
-// The same manifest is compared against a commit at 06-ship, so "proven" and "shipped" mean one thing.
+// What a proof covers, and whether a commit holds exactly that.
+//
+// `prove` walks the real tree (git-ignored build output included) into a MANIFEST: every file's content
+// hash, executable bit, and git blob id; every symlink's target; every submodule's commit, with the files
+// inside it. The manifest is stored next to the proof. At 06-ship the named commit is compared against
+// that stored manifest using git objects only, so nothing in the working tree is read twice.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { LockinError, sha256 } from './core.mjs';
 
-export const DEFAULT_EXCLUDE = ['.git/', 'node_modules/', 'factory/runs/'];
+// Repository administration entries are never content: `.git` is a folder, or a file in linked worktrees
+// and submodules. `factory/runs/` holds the evidence itself.
+export const DEFAULT_EXCLUDE = ['node_modules/', 'factory/runs/'];
 
-// Executable bits are tracked only where the file system has them (not on Windows).
+// Executable bits come from the file system only where it has them; otherwise from git's index.
 export const _fs = { modes: process.platform !== 'win32' };
 
-const excluded = (rel, exclude, dir) => exclude.some((p) => (dir ? `${rel}/` : rel).startsWith(p));
+/** Exclude entries: "dir/" excludes a folder prefix, anything else one exact path (".env"). */
+export function isExcluded(rel, exclude, isDir) {
+  for (const p of exclude) {
+    if (p.endsWith('/')) {
+      if ((isDir ? `${rel}/` : rel).startsWith(p)) return true;
+    } else if (rel === p) return true;
+  }
+  return false;
+}
 
 function readDir(abs) {
   try {
@@ -22,42 +35,86 @@ function readDir(abs) {
   }
 }
 
-function submoduleHead(abs) {
+function git(cwd, args, input) {
+  return execFileSync('git', args, {
+    cwd, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'], maxBuffer: 512 * 1024 * 1024,
+  }).toString();
+}
+
+const isRepo = (abs) => fs.existsSync(path.join(abs, '.git'));
+const under = (repo, p) => (repo ? p.slice(repo.length + 1) : p);
+const normTarget = (t) => (process.platform === 'win32' ? t.replace(/\\/g, '/') : t); // keep POSIX bytes as-is
+
+function fileModeTrusted(cwd) {
+  if (!_fs.modes) return false;
   try {
-    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: abs, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    return git(cwd, ['config', '--bool', 'core.fileMode']).trim() !== 'false';
   } catch {
-    return 'unknown';
+    return true;
   }
 }
 
+/** Modes git has staged, for platforms where the file system cannot say. */
+function indexModes(cwd) {
+  const modes = new Map();
+  for (const rec of git(cwd, ['ls-files', '-s', '-z']).split('\0').filter(Boolean)) {
+    const tab = rec.indexOf('\t');
+    modes.set(rec.slice(tab + 1), rec.slice(0, tab).split(' ')[0]);
+  }
+  return modes;
+}
+
 /**
- * Every entry the proof covers: { path, kind: 'file' | 'link' | 'submodule', exec, sha, target, head }.
- * Files under a submodule are listed too (with `inSubmodule`), so a dirty submodule still changes the hash.
+ * Every entry the proof covers. Each entry names its owning repository (`repo`: '' for the top level,
+ * or a submodule's path). With `gitIds`, files also get the blob id their own repository would store.
  */
-export function treeManifest(root, exclude = DEFAULT_EXCLUDE) {
+export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false } = {}) {
   const all = [...new Set([...DEFAULT_EXCLUDE, ...exclude])];
   const out = [];
-  const visit = (dir, inSubmodule) => {
+  const visit = (dir, repo) => {
     for (const ent of readDir(path.join(root, dir))) {
       const rel = dir ? `${dir}/${ent.name}` : ent.name;
+      if (ent.name === '.git' && dir === repo) continue; // a repository's own administration, file or folder
       const abs = path.join(root, rel);
+      if (isExcluded(rel, all, ent.isDirectory() && !ent.isSymbolicLink())) continue;
       if (ent.isSymbolicLink()) {
-        if (excluded(rel, all, false)) continue;
         // Hash the link itself, never follow it (no loops, no reads outside the repo).
-        out.push({ path: rel, kind: 'link', target: fs.readlinkSync(abs).replace(/\\/g, '/'), inSubmodule });
+        out.push({ path: rel, repo, kind: 'link', target: normTarget(fs.readlinkSync(abs)) });
       } else if (ent.isDirectory()) {
-        if (excluded(rel, all, true)) continue;
-        const isSub = fs.existsSync(path.join(abs, '.git'));
-        if (isSub) out.push({ path: rel, kind: 'submodule', head: submoduleHead(abs), inSubmodule });
-        visit(rel, inSubmodule || isSub);
+        if (isRepo(abs)) {
+          let head;
+          try { head = git(abs, ['rev-parse', 'HEAD']).trim(); } catch { head = 'none'; }
+          out.push({ path: rel, repo, kind: 'submodule', head });
+          visit(rel, rel);
+        } else visit(rel, repo);
       } else if (ent.isFile()) {
-        if (excluded(rel, all, false) || (inSubmodule && ent.name === '.git')) continue;
-        const exec = _fs.modes ? Boolean(fs.statSync(abs).mode & 0o111) : false;
-        out.push({ path: rel, kind: 'file', exec, sha: sha256(fs.readFileSync(abs)), inSubmodule });
+        out.push({ path: rel, repo, kind: 'file', exec: false, sha: sha256(fs.readFileSync(abs)) });
       }
     }
   };
-  visit('', false);
+  visit('', '');
+
+  for (const repo of new Set(out.map((e) => e.repo))) {
+    const cwd = path.join(root, repo);
+    const files = out.filter((e) => e.repo === repo && e.kind === 'file');
+    if (!isRepo(cwd)) {
+      for (const e of files) e.exec = _fs.modes && Boolean(fs.statSync(path.join(root, e.path)).mode & 0o111);
+      continue;
+    }
+    if (fileModeTrusted(cwd)) {
+      for (const e of files) e.exec = Boolean(fs.statSync(path.join(root, e.path)).mode & 0o111);
+    } else {
+      const modes = indexModes(cwd);
+      for (const e of files) e.exec = modes.get(under(repo, e.path)) === '100755';
+    }
+    if (gitIds && files.length) {
+      const bad = files.find((e) => /[\r\n]/.test(e.path));
+      if (bad) throw new LockinError(`unsupported file name (contains a line break): ${JSON.stringify(bad.path)}`, 'E_FINGERPRINT');
+      // git applies its own clean filters (line endings) here, exactly as `git add` would.
+      const ids = git(cwd, ['hash-object', '--stdin-paths'], files.map((e) => under(repo, e.path)).join('\n') + '\n').trim().split('\n');
+      files.forEach((e, i) => { e.gitId = ids[i]; });
+    }
+  }
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
@@ -67,56 +124,66 @@ function line(e) {
   return `${e.path}\0${e.exec ? 'x:' : ''}${e.sha}`;
 }
 
-export function treeFingerprint(root, exclude = DEFAULT_EXCLUDE) {
-  const entries = treeManifest(root, exclude);
-  return { hash: sha256(entries.map(line).join('\n')), files: entries.length };
+export function manifestHash(entries) {
+  return sha256(entries.map(line).join('\n'));
+}
+
+export function treeFingerprint(root, exclude = DEFAULT_EXCLUDE, opts = {}) {
+  const entries = treeManifest(root, exclude, opts);
+  return { hash: manifestHash(entries), files: entries.length, entries };
 }
 
 // ---------- commit comparison (06-ship) ----------
 
-function git(root, args, input) {
-  return execFileSync('git', args, { cwd: root, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024 }).toString();
+function lsTree(cwd, commit) {
+  const tree = new Map();
+  for (const rec of git(cwd, ['ls-tree', '-r', '-z', '--full-tree', commit]).split('\0').filter(Boolean)) {
+    const tab = rec.indexOf('\t'); // the path may itself contain tabs
+    const [mode, type, id] = rec.slice(0, tab).split(' ');
+    tree.set(rec.slice(tab + 1), { mode, type, id });
+  }
+  return tree;
 }
 
 /**
- * Why commit `sha` is not exactly the proven tree, or null when it is. Compares the same manifest the
- * proof used (ignored files included) against `git ls-tree`, using git's own blob ids so line-ending
- * filters are applied the way git applies them.
+ * Why commit `sha` is not exactly the stored proof manifest, or null when it is. Reads only git objects,
+ * and recurses into each submodule at the commit the parent pins.
  */
-export function commitDrift(root, sha, exclude = DEFAULT_EXCLUDE) {
+export function commitDrift(root, sha, entries, exclude = DEFAULT_EXCLUDE) {
   const all = [...new Set([...DEFAULT_EXCLUDE, ...exclude])];
-  const manifest = treeManifest(root, exclude).filter((e) => !e.inSubmodule);
-  const tree = new Map();
-  for (const rec of git(root, ['ls-tree', '-r', '-z', '--full-tree', sha]).split('\0').filter(Boolean)) {
-    const [meta, p] = rec.split('\t');
-    const [mode, type, id] = meta.split(' ');
-    if (!excluded(p, all, false)) tree.set(p, { mode, type, id });
-  }
-  const files = manifest.filter((e) => e.kind === 'file');
-  const ids = files.length ? git(root, ['hash-object', '--stdin-paths'], files.map((e) => e.path).join('\n') + '\n').trim().split(/\r?\n/) : [];
-  const filemode = (() => {
-    try { return git(root, ['config', '--bool', 'core.fileMode']).trim() !== 'false'; } catch { return true; }
-  })();
+  if (entries.some((e) => e.kind === 'file' && !e.gitId)) return 'the proof was taken outside a git repository; prove again inside it';
   const problems = [];
-  files.forEach((e, i) => {
-    const t = tree.get(e.path);
-    if (!t) problems.push(`${e.path} was proven but is not in the commit`);
-    else if (t.type !== 'blob' || t.mode === '120000') problems.push(`${e.path} is not a regular file in the commit`);
-    else if (t.id !== ids[i]) problems.push(`${e.path} differs from the commit`);
-    else if (filemode && _fs.modes && (t.mode === '100755') !== e.exec) problems.push(`${e.path} has a different executable bit in the commit`);
-  });
-  for (const e of manifest.filter((x) => x.kind === 'link')) {
-    const t = tree.get(e.path);
-    if (!t || t.mode !== '120000') problems.push(`${e.path} (symlink) is not a symlink in the commit`);
-    else if (git(root, ['cat-file', 'blob', t.id]).replace(/\\/g, '/') !== e.target) problems.push(`${e.path} points somewhere else in the commit`);
-  }
-  for (const e of manifest.filter((x) => x.kind === 'submodule')) {
-    const t = tree.get(e.path);
-    if (!t || t.type !== 'commit') problems.push(`${e.path} (submodule) is not a submodule in the commit`);
-    else if (t.id !== e.head) problems.push(`${e.path} is at ${e.head.slice(0, 12)} but the commit pins ${t.id.slice(0, 12)}`);
-  }
-  const proven = new Set(manifest.map((e) => e.path));
-  for (const p of tree.keys()) if (!proven.has(p)) problems.push(`${p} is in the commit but was not proven`);
+  const compare = (repo, commit) => {
+    const cwd = path.join(root, repo);
+    let tree;
+    try {
+      tree = lsTree(cwd, commit);
+    } catch {
+      problems.push(`${repo || 'the repository'} has no commit ${commit.slice(0, 12)}`);
+      return;
+    }
+    for (const p of [...tree.keys()]) if (isExcluded(repo ? `${repo}/${p}` : p, all, false)) tree.delete(p);
+    const mine = entries.filter((e) => e.repo === repo);
+    for (const e of mine) {
+      const t = tree.get(under(repo, e.path));
+      if (e.kind === 'file') {
+        if (!t) problems.push(`${e.path} was proven but is not in the commit`);
+        else if (t.type !== 'blob' || t.mode === '120000') problems.push(`${e.path} is not a regular file in the commit`);
+        else if (t.id !== e.gitId) problems.push(`${e.path} differs from the commit`);
+        else if ((t.mode === '100755') !== e.exec) problems.push(`${e.path} has a different executable bit in the commit`);
+      } else if (e.kind === 'link') {
+        if (!t || t.mode !== '120000') problems.push(`${e.path} (symlink) is not a symlink in the commit`);
+        else if (normTarget(git(cwd, ['cat-file', 'blob', t.id])) !== e.target) problems.push(`${e.path} points somewhere else in the commit`);
+      } else if (e.kind === 'submodule') {
+        if (!t || t.type !== 'commit') problems.push(`${e.path} (submodule) is not a submodule in the commit`);
+        else if (t.id !== e.head) problems.push(`${e.path} is at ${e.head.slice(0, 12)} but the commit pins ${t.id.slice(0, 12)}`);
+        else compare(e.path, e.head); // the files the proof saw inside it must be that commit's files
+      }
+    }
+    const proven = new Set(mine.map((e) => under(repo, e.path)));
+    for (const p of tree.keys()) if (!proven.has(p)) problems.push(`${repo ? `${repo}/` : ''}${p} is in the commit but was not proven`);
+  };
+  compare('', sha);
   if (!problems.length) return null;
   return `${problems.slice(0, 3).join('; ')}${problems.length > 3 ? `; and ${problems.length - 3} more` : ''}`;
 }

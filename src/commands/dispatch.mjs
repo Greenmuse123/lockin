@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { LockinError, requireRoot, sha256 } from '../lib/core.mjs';
-import { assertNoDrift, loadConfig, normalizeModel, openRun } from '../lib/factory.mjs';
+import { assertNoDrift, lastBuilderDispatch, loadConfig, normalizeModel, openRun } from '../lib/factory.mjs';
 import { runArgv } from '../lib/exec.mjs';
 import { buildContext } from './factory.mjs';
 
@@ -28,7 +28,7 @@ export async function dispatch({ args, flags, io }) {
   const adapter = cfg.adapters[adapterName];
 
   if (role === 'verifier' && cfg.independence) {
-    const lastBuild = run.events.filter((e) => e.type === 'dispatch' && e.role === 'builder').pop();
+    const lastBuild = lastBuilderDispatch(run);
     const builderModel = lastBuild ? lastBuild.model : cfg.adapters[cfg.roles.builder].model;
     if (normalizeModel(builderModel) === normalizeModel(adapter.model)) {
       run.log({ type: 'dispatch_refused', role, model: adapter.model, reason: 'verifier equals builder' });
@@ -56,7 +56,7 @@ export async function dispatch({ args, flags, io }) {
   const decided = proof ? parseVerdict(r.fullStdout) : null;
   if (proof) io.err(decided ? `[lockin] verifier verdict: ${decided.verdict} for proof ${decided.proof.slice(0, 12)}` : '[lockin] the verifier printed no LOCKIN_VERDICT line; the 05 gate will refuse its verdict');
   run.log({
-    type: 'dispatch', role, adapter: adapterName, model: adapter.model, slice: flags.slice || null,
+    type: 'dispatch', stage: run.stageId, role, adapter: adapterName, model: adapter.model, slice: flags.slice || null,
     ...(proof ? { proofAtDispatch: proof.hash, decision: decided ? decided.verdict : null, decisionProof: decided ? decided.proof : null, transcriptHash: sha256(r.fullStdout) } : {}),
     code: r.code, timedOut: r.timedOut, promptHash: sha256(prompt), promptBytes: Buffer.byteLength(prompt),
     transcript: path.basename(logFile),

@@ -9,7 +9,7 @@ export const VERSION = '0.1.0';
 
 const BOOLEAN_FLAGS = new Set([
   'all', 'brief', 'json', 'dry-run', 'force', 'self-test', 'smoke', 'git', 'claude', 'upgrade', 'help', 'version', 'gemini',
-  'ci',
+  'ci', 'staged',
 ]);
 
 export function parseArgs(argv) {
@@ -64,8 +64,8 @@ export const HELP = `lockin ${VERSION}: a verifiable software factory for coding
                          reopen a passed stage (it and every later gate must pass again)
   verify [--slice ID]    run a slice's verify commands; records RED/GREEN
   prove                  rerun every slice and fingerprint the tree (05-prove)
-  check [--self-test] [--json]
-                         run built-in and learned checks (pre-commit, CI)
+  check [--self-test] [--json] [--staged]
+                         run built-in and learned checks (pre-commit adds --staged, CI)
   learn <id> --why "..." turn a correction into a check (starts as a failing stub)
   dispatch <role> [--slice ID] [--dry-run]
                          send the scoped prompt to the model configured for a role

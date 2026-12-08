@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FACTORY_DIR, LockinError, estimateTokens, insideRoot, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
+  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
 } from '../lib/core.mjs';
 import { DEFAULT_CONFIG, assertNoDrift, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
 import { appendEvent } from '../lib/ledger.mjs';
@@ -219,7 +219,7 @@ export async function context({ flags, io }) {
 export async function check({ flags, io }) {
   const root = requireRoot(io.cwd);
   const cfg = loadConfig(root);
-  const results = await runAllChecks(root, cfg, { withSelfTest: Boolean(flags['self-test']) });
+  const results = await runAllChecks(root, cfg, { withSelfTest: Boolean(flags['self-test']), staged: Boolean(flags.staged) });
   const failed = results.filter((r) => !r.ok || (r.selfTest && !r.selfTest.ok));
   if (flags.json) io.out(JSON.stringify({ ok: failed.length === 0, results }, null, 2));
   else {
@@ -325,16 +325,19 @@ function gitHooksDir(root) {
 
 const PRE_COMMIT = `#!/bin/sh
 # lockin: every commit must pass the factory checks (built-in + learned).
-exec node factory/lockin.mjs check
+exec node factory/lockin.mjs check --staged
 `;
+// Hooks earlier lockin versions wrote. Only these, or the current one, are ever overwritten.
+const OLD_PRE_COMMITS = ['#!/bin/sh\n# lockin: every commit must pass the factory checks (built-in + learned).\nexec node factory/lockin.mjs check\n'];
 
 const isLockinHook = (h, hook) => h && h.command === hook.command && JSON.stringify(h.args) === JSON.stringify(hook.args);
 
-/** True only when lockin's entry is present exactly as installed: same matcher, same hook, same onFailure. */
+/** True only when lockin's entry is present exactly as installed: same matcher, and the hook object equal key for key (no async, no timeout). */
 function hasHook(settings, event, hook, matcher) {
   const list = (settings && settings.hooks && settings.hooks[event]) || [];
+  const want = JSON.stringify(canonical(hook));
   return list.some((e) => (matcher === undefined || e.matcher === matcher)
-    && (e.hooks || []).some((h) => isLockinHook(h, hook) && h.onFailure === hook.onFailure && h.type === hook.type));
+    && (e.hooks || []).some((h) => h && typeof h === 'object' && JSON.stringify(canonical(h)) === want));
 }
 
 // Exec form (command + args, no shell): shell-form hooks are unreliable on Windows.
@@ -353,8 +356,12 @@ export async function hooks({ args, flags, io }) {
     else {
       const file = path.join(dir, 'pre-commit');
       const existing = readText(file);
-      if (existing && !existing.includes('lockin')) {
-        io.err(`git: ${file} exists and is not lockin's; add this line to it yourself:\n  node factory/lockin.mjs check || exit 1`);
+      const ours = existing === null || existing === PRE_COMMIT || OLD_PRE_COMMITS.includes(existing.replace(/\r\n/g, '\n'));
+      if (!ours && /lockin\.mjs["']?\s+check\b/.test(existing)) {
+        // The owner's own hook already runs the check: never overwrite it.
+        io.out(`git: ${file} is yours and already runs lockin check; left as is${/--staged/.test(existing) ? '' : ' (add --staged so it checks what is committed)'}`);
+      } else if (!ours) {
+        io.err(`git: ${file} exists and is not lockin's; add this line to it yourself:\n  node factory/lockin.mjs check --staged || exit 1`);
         code = 1;
       } else {
         writeText(file, PRE_COMMIT);
@@ -410,20 +417,43 @@ const PROTECTED = [
 const PATH_RULES = PROTECTED.map(([p, why]) => [new RegExp(p.replace('$E', '$')), why]);
 const SHELL_WRITE_RULES = PROTECTED.map(([p, why]) => [new RegExp(`${WRITERS}[^\\n]*${p.replace('$E', '(?=$|[\\s"\'`;|&)>])')}`, 'm'), why]);
 
-export function guardDecision(payload) {
+const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * `hooksDir`: git's active hooks folder relative to the repo root (for example ".githooks" when
+ * core.hooksPath points there). It is protected like .git/hooks.
+ */
+export function guardDecision(payload, { hooksDir = null } = {}) {
   const input = payload && payload.tool_input ? payload.tool_input : {};
+  let pathRules = PATH_RULES;
+  let writeRules = SHELL_WRITE_RULES;
+  if (hooksDir && hooksDir.toLowerCase() !== '.git/hooks') {
+    const p = `${escapeRe(hooksDir.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase())}/`;
+    const why = 'agents may not edit git hooks';
+    pathRules = [...PATH_RULES, [new RegExp(`(^|/)${p}`), why]];
+    writeRules = [...SHELL_WRITE_RULES, [new RegExp(`${WRITERS}[^\\n]*${p}`, 'm'), why]];
+  }
   if (payload && /^(Bash|PowerShell)$/.test(payload.tool_name) && typeof input.command === 'string') {
     for (const [re, why] of SHELL_RULES) if (re.test(input.command)) return { block: true, why };
     const norm = input.command.replace(/\\/g, '/').toLowerCase();
-    for (const [re, why] of SHELL_WRITE_RULES) if (re.test(norm)) return { block: true, why };
+    for (const [re, why] of writeRules) if (re.test(norm)) return { block: true, why };
   }
   const p = input.file_path || input.notebook_path || input.path;
   if (typeof p === 'string') {
     // Case-insensitive: Windows and macOS file systems usually are.
     const norm = p.replace(/\\/g, '/').toLowerCase();
-    for (const [re, why] of PATH_RULES) if (re.test(norm)) return { block: true, why };
+    for (const [re, why] of pathRules) if (re.test(norm)) return { block: true, why };
   }
   return { block: false };
+}
+
+/** git's active hooks folder, repo-relative, or null when it is outside the repo or git is absent. */
+function hooksDirFor(start) {
+  const root = findRoot(start);
+  const dir = root && gitHooksDir(root);
+  if (!dir) return null;
+  const rel = path.relative(root, dir).replace(/\\/g, '/');
+  return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : null;
 }
 
 export async function guard({ io }) {
@@ -434,7 +464,7 @@ export async function guard({ io }) {
   } catch {
     return 0; // not a hook payload; nothing to judge
   }
-  const d = guardDecision(payload);
+  const d = guardDecision(payload, { hooksDir: hooksDirFor(typeof payload.cwd === 'string' ? payload.cwd : io.cwd) });
   if (d.block) {
     io.err(`lockin guard: blocked. ${d.why}.`);
     return 2;

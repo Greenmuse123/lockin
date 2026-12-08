@@ -17,3 +17,9 @@ First public release.
 - The 06 gate verifies the named commit (SHA-1 or SHA-256) holds exactly the proven manifest; PR-only ships are recorded as unverified.
 - Fingerprints cover executable bits, symlink targets, and submodule commits; unreadable folders fail the proof.
 - Claude Code hooks in exec form with `onFailure: block`; the guard covers PowerShell.
+- The proof manifest is stored and sealed at proof time; 06-ship reads git objects only and covers files inside submodules. Linked worktrees work.
+- The verifier is bound to the proof it was dispatched for; a verifier that runs `prove` itself cannot certify the newer proof.
+- `fingerprintExclude`: a trailing `/` marks a folder, anything else an exact path; `.env` is excluded by default.
+- Artifact hashes ignore CRLF vs LF; records from earlier formats still verify.
+- `check --staged` (used by the pre-commit hook) refuses staged run evidence that differs from what was checked. `hooks install` keeps your own pre-commit hook.
+- The guard protects the hooks folder git actually uses (`core.hooksPath`). Only the exact npm cmd-shim is unwrapped, and its own `node.exe` is honored.

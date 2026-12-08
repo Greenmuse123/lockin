@@ -9,7 +9,7 @@ import { loadConfig, openRun } from '../src/lib/factory.mjs';
 import { commitDrift, treeFingerprint } from '../src/lib/fingerprint.mjs';
 import { _platform, planSpawn, unwrapNpmShim } from '../src/lib/exec.mjs';
 import { guardDecision } from '../src/commands/factory.mjs';
-import { SPEC, advanceTo, cli, git, read, repo, runDir, tmpDir, write } from './helpers.mjs';
+import { APPROVE_ENV, SPEC, advanceTo, cli, git, read, repo, runDir, tmpDir, write } from './helpers.mjs';
 
 const setRoles = (dir, roles) => {
   const cfg = JSON.parse(read(dir, 'factory/config.json'));
@@ -56,6 +56,16 @@ test('R2-2: after rewind, old proofs, dispatches, and approvals no longer count'
   write(dir, `${rd}/05-prove/verdict.json`, JSON.stringify({ ...verdict, proof: hash }));
   g = await cli(dir, ['gate']);
   assert.equal(g.code, 3, g.err); // the pre-rewind approval does not carry over
+});
+
+test('R2-2c: an approval does not survive a rewind even when the artifact is unchanged', async () => {
+  const dir = await repo();
+  await advanceTo(dir, '02-spec');
+  assert.equal((await cli(dir, ['rewind', '01-grill', '--why', 'rethink'])).code, 0);
+  const g = await cli(dir, ['gate']); // grill.md is byte-for-byte what was approved
+  assert.equal(g.code, 3, g.err);
+  assert.equal((await cli(dir, ['approve'], { env: APPROVE_ENV })).code, 0);
+  assert.equal((await cli(dir, ['gate'])).code, 0);
 });
 
 test('R2-2b: rewinding 04-build voids the old RED/GREEN record', async () => {
@@ -110,11 +120,12 @@ test('R2-4: executable bits, symlink targets, and submodule commits are part of 
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'pin sub');
   const pinned = git(dir, 'rev-parse', 'HEAD');
-  assert.equal(commitDrift(dir, pinned), null);
-  const before = treeFingerprint(dir).hash;
+  const proven = treeFingerprint(dir, undefined, { gitIds: true });
+  assert.equal(commitDrift(dir, pinned, proven.entries), null);
   git(path.join(dir, 'sub'), 'commit', '-q', '--allow-empty', '-m', 'same files, new commit');
-  assert.notEqual(treeFingerprint(dir).hash, before, 'submodule moved');
-  assert.match(commitDrift(dir, pinned), /sub is at .* but the commit pins/);
+  const moved = treeFingerprint(dir, undefined, { gitIds: true });
+  assert.notEqual(moved.hash, proven.hash, 'submodule moved');
+  assert.match(commitDrift(dir, pinned, moved.entries), /sub is at .* but the commit pins/);
 });
 
 test('R2-5: a stage contract linked outside the repo is refused', async (t) => {
@@ -175,14 +186,15 @@ test('R2-8: only real npm shims are unwrapped; wrappers with fixed flags keep cm
   const fixed = write(dir, 'report.cmd', NPM_SHIM('--summary %*'));
   const plain = write(dir, 'plain.cmd', '@echo off\r\nnode "%~dp0\\node_modules\\tool\\cli.js" --summary %*\r\n');
   const expected = path.join(dir, 'node_modules', 'tool', 'cli.js');
-  assert.equal(unwrapNpmShim(npm), expected);
+  assert.deepEqual(unwrapNpmShim(npm), { script: expected, node: null });
   assert.equal(unwrapNpmShim(fixed), null);
   assert.equal(unwrapNpmShim(plain), null);
   const saved = _platform.win32;
   _platform.win32 = true;
   try {
     const p = planSpawn([npm, 'a prompt with spaces & ampersands']);
-    assert.deepEqual([p.file, ...p.args], [process.execPath, expected, 'a prompt with spaces & ampersands']);
+    assert.deepEqual(p.args, [expected, 'a prompt with spaces & ampersands']);
+    assert.match(path.basename(p.file), /^node(\.exe)?$/i);
     assert.equal(planSpawn([fixed, 'exec']).verbatim, true);
   } finally {
     _platform.win32 = saved;
@@ -287,6 +299,9 @@ test('R2-16: a SHA-256 repository ships with its full 64-character commit id', a
   try {
     dir = await repo({ objectFormat: 'sha256' });
   } catch (e) {
+    // Skip only when this git cannot create a SHA-256 repository; any other setup failure is a failure.
+    const why = `${e.message}\n${e.stderr || ''}`;
+    if (!/object.?format|sha256|unknown option/i.test(why) || /init failed/.test(why)) throw e;
     t.skip(`git without sha256 support: ${e.message.split('\n')[0]}`);
     return;
   }

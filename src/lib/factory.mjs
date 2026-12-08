@@ -26,7 +26,7 @@ export const DEFAULT_CONFIG = {
   },
   independence: true,
   requireDispatchedVerifier: true,
-  fingerprintExclude: ['.git/', 'node_modules/', 'factory/runs/', '.next/', '.turbo/', '.cache/', 'coverage/'],
+  fingerprintExclude: ['node_modules/', 'factory/runs/', '.next/', '.turbo/', '.cache/', 'coverage/', '.env'],
   budgets: { agentsBytes: 6000, contractBytes: 4000, contextBytes: 60000 },
   maxProseLessonsPerRun: 1,
   verifyTimeoutSec: 600,
@@ -79,7 +79,7 @@ export function validateConfig(cfg) {
   }
   if (!Number.isInteger(cfg.maxProseLessonsPerRun) || cfg.maxProseLessonsPerRun < 0 || cfg.maxProseLessonsPerRun > 100) problems.push('maxProseLessonsPerRun must be an integer from 0 to 100');
   for (const k of ['verifyTimeoutSec', 'dispatchTimeoutSec']) if (!posInt(cfg[k], 86_400)) problems.push(`${k} must be a positive integer (seconds, max 86400)`);
-  if (!Array.isArray(cfg.fingerprintExclude) || cfg.fingerprintExclude.some((x) => typeof x !== 'string' || !x.endsWith('/'))) problems.push('fingerprintExclude must be a list of folder prefixes ending in "/"');
+  if (!Array.isArray(cfg.fingerprintExclude) || cfg.fingerprintExclude.some((x) => typeof x !== 'string' || !x || x.startsWith('/') || x.split('/').includes('..'))) problems.push('fingerprintExclude entries are repo-relative: "dir/" for a folder, or an exact file like ".env"');
   if (!cfg.adapters || typeof cfg.adapters !== 'object') problems.push('adapters must be an object');
   for (const [name, a] of Object.entries(cfg.adapters)) {
     if (!a || typeof a !== 'object') { problems.push(`adapter "${name}" must be an object`); continue; }
@@ -195,25 +195,32 @@ export function openRun(root, requested) {
 }
 
 /** Current format of recorded artifact hashes (gate_pass and approve events). */
-export const HASH_FORMAT = 2;
+// Format history of recorded artifact hashes (gate_pass and approve events):
+//   (none) pre-release: either one file's raw bytes, or the raw-byte bundle below
+//   2      the raw-byte bundle
+//   3      the bundle with line endings normalized, so a Windows CRLF checkout and a Linux LF
+//          checkout of the same committed text hash the same (artifacts are md/json text)
+export const HASH_FORMAT = 3;
 
-/**
- * Does a recorded artifactHash still describe the files? Format 2 hashes the whole bundle. Records
- * without a format came from pre-release builds that hashed a single file; they are checked that way,
- * and a multi-file stage (05) recorded like that never covered proof.md, so it counts as changed.
- */
+/** Does a recorded artifactHash still describe the files, under the format it was written in? */
 export function recordedHashMatches(runDir, stage, ev) {
-  if (ev.hashFormat === HASH_FORMAT) return bundleHash(runDir, stage) === ev.artifactHash;
+  if (ev.hashFormat === 3) return bundleHash(runDir, stage) === ev.artifactHash;
+  if (ev.hashFormat === 2) return bundleHash(runDir, stage, { raw: true }) === ev.artifactHash;
+  if (ev.hashFormat !== undefined) return false;
+  if (bundleHash(runDir, stage, { raw: true }) === ev.artifactHash) return true;
+  // A single-file record covers a multi-file stage (05) only partly, so it can't vouch for it.
   if (stage.artifacts.length !== 1) return false;
   const p = path.join(runDir, stage.id, stage.artifacts[0]);
   return fs.existsSync(p) && sha256(fs.readFileSync(p)) === ev.artifactHash;
 }
 
 /** One hash over every artifact a stage owns (missing files count as "-"). */
-export function bundleHash(runDir, stage) {
+export function bundleHash(runDir, stage, { raw = false } = {}) {
   const parts = stage.artifacts.map((name) => {
     const p = path.join(runDir, stage.id, name);
-    return `${name}:${fs.existsSync(p) ? sha256(fs.readFileSync(p)) : '-'}`;
+    if (!fs.existsSync(p)) return `${name}:-`;
+    const bytes = fs.readFileSync(p);
+    return `${name}:${sha256(raw ? bytes : bytes.toString('utf8').replace(/\r\n/g, '\n'))}`;
   });
   return sha256(parts.join('\n'));
 }
@@ -227,6 +234,11 @@ export function assertNoDrift(run) {
       `restore them from git, or reopen the earliest one: node factory/lockin.mjs rewind ${first}`,
     );
   }
+}
+
+/** The builder dispatch that produced the code in play: dispatched at 04-build, since the latest rewind that reopened it. */
+export function lastBuilderDispatch(run) {
+  return run.evidence('04-build').filter((e) => e.type === 'dispatch' && e.role === 'builder' && e.stage === '04-build').pop() || null;
 }
 
 export function stageById(id) {

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { listItems, placeholders, readJson, readText, section, sha256 } from './core.mjs';
-import { HASH_FORMAT, bundleHash, normalizeModel } from './factory.mjs';
+import { bundleHash, lastBuilderDispatch, normalizeModel, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
 import { checkFiles, loadCheck, runAllChecks, selfTest } from './checks.mjs';
@@ -242,7 +242,7 @@ const VALIDATORS = {
       const b = normalizeModel(verdict.builder_model);
       const v = normalizeModel(verdict.verifier_model);
       if (cfg.independence && b === v) fail(`independence: verifier model "${v}" equals builder model "${b}"`);
-      const lastBuild = run.evidence('04-build').filter((e) => e.type === 'dispatch' && e.role === 'builder').pop();
+      const lastBuild = lastBuilderDispatch(run);
       const lastVerify = evidence.slice(evidence.indexOf(proof) + 1).filter((e) => e.type === 'dispatch' && e.role === 'verifier' && e.code === 0).pop();
       if (lastBuild && normalizeModel(lastBuild.model) !== b) fail(`builder_model "${b}" does not match the dispatched builder "${lastBuild.model}"`);
       if (lastVerify && normalizeModel(lastVerify.model) !== v) fail(`verifier_model "${v}" does not match the dispatched verifier "${lastVerify.model}"`);
@@ -253,7 +253,10 @@ const VALIDATORS = {
           fail(`the dispatched verifier printed no verdict line (see ${lastVerify.transcript}); it must print LOCKIN_VERDICT {"verdict":"SHIP" or "REWORK","proof":"<hash>"}`);
         } else {
           if (lastVerify.decision !== verdict.verdict) fail(`verdict.json says "${verdict.verdict}" but the dispatched verifier said "${lastVerify.decision}"`);
-          if (lastVerify.decisionProof !== proof.hash) fail('the dispatched verifier judged a different proof than the latest one');
+          // Dispatched for this proof, and decided about this proof: a verifier that re-proves mid-review doesn't count.
+          if (lastVerify.proofAtDispatch !== proof.hash || lastVerify.decisionProof !== proof.hash) {
+            fail('the latest verifier dispatch was not for the latest proof (prove first, then dispatch the verifier; the verifier must not run prove)');
+          }
         }
       }
     }
@@ -273,8 +276,14 @@ const VALIDATORS = {
     const sha = shippedCommit(root, md);
     const url = md.match(/https:\/\/\S+\/(pull|merge_requests)\/\d+/);
     if (sha) {
-      const drift = commitDrift(root, sha, cfg.fingerprintExclude);
-      if (drift) fail(`commit ${sha.slice(0, 12)} is not the proven tree: ${drift}`);
+      // Compare the commit with the manifest stored at proof time: git objects only, no second read of the tree.
+      const text = proof.manifest ? readText(path.join(run.dir, proof.manifest)) : null;
+      if (text === null) fail('the proof has no stored manifest; prove again with this lockin version');
+      else if (sha256(text) !== proof.manifestHash) fail('the stored proof manifest was edited; prove again');
+      else {
+        const drift = commitDrift(root, sha, JSON.parse(text), cfg.fingerprintExclude);
+        if (drift) fail(`commit ${sha.slice(0, 12)} is not the proven tree: ${drift}`);
+      }
     } else if (!url) {
       fail('ship.md must name a commit SHA that exists in this repo, or a pull/merge request URL');
     }
@@ -336,6 +345,6 @@ export async function validateStage(root, cfg, run) {
 
 /** A human approval counts only if it covers the artifact exactly as it is now. */
 export function approvalFor(run, stage) {
-  const hash = artifactHash(run, stage);
-  return run.evidence(stage.id).filter((e) => e.type === 'approve' && e.stage === stage.id && e.hashFormat === HASH_FORMAT && e.artifactHash === hash).pop() || null;
+  // Read each approval under the hash format it was recorded in (older records stay valid if they still match).
+  return run.evidence(stage.id).filter((e) => e.type === 'approve' && e.stage === stage.id && recordedHashMatches(run.dir, stage, e)).pop() || null;
 }
