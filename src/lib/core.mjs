@@ -381,8 +381,51 @@ export function listItemText(line) {
  * documents, so they need no decoding here.
  */
 export function showsText(text) {
-  const visible = stripLinkTargets(String(text)).replace(INLINE_TAG, '').replace(CONTAINER, '');
-  return /[\p{L}\p{N}]/u.test(visible);
+  return /[\p{L}\p{N}]/u.test(visibleText(text));
+}
+
+/**
+ * The text a reader sees, approximately: leading container markers removed, then inline tags (attribute
+ * values stay inside their tag), then each link's destination and title. Code-span contents stay literal
+ * (a `<dialog>` in backticks is seen) when the text holds no link; beside a link the pairing of backticks is
+ * ambiguous, so tags are removed everywhere (failing closed).
+ */
+export function visibleText(text) {
+  const s = String(text).replace(CONTAINER, '');
+  if (s.includes('](') || !s.includes('`')) return stripLinkTargets(s.replace(INLINE_TAG, ''));
+  return codeParts(s).map((p) => (p.code ? p.text : p.text.replace(INLINE_TAG, ''))).join('');
+}
+
+/** A line split into code spans (a backtick run closed by a run of the same length) and the text between. */
+function codeParts(s) {
+  const parts = [];
+  let buf = '';
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] === '\\' && i + 1 < s.length) { buf += s.slice(i, i + 2); i += 2; continue; }
+    if (s[i] !== '`') { buf += s[i++]; continue; }
+    let j = i;
+    while (s[j] === '`') j++;
+    let close = -1;
+    for (let k = j; k < s.length; ) {
+      if (s[k] !== '`') { k++; continue; }
+      let m = k;
+      while (s[m] === '`') m++;
+      if (m - k === j - i) { close = k; break; }
+      k = m;
+    }
+    if (close < 0) { buf += s.slice(i, j); i = j; continue; }
+    parts.push({ code: false, text: buf }, { code: true, text: s.slice(j, close) });
+    buf = '';
+    i = close + (j - i);
+  }
+  parts.push({ code: false, text: buf });
+  return parts;
+}
+
+/** True when a line opens an inline link ("](") that does not close on that line (a link split across lines). */
+export function hasOpenLink(text) {
+  return scanLinks(String(text)).open;
 }
 
 /** Leading quote and list markers, in any mix ("- > ", "> 1. "). */
@@ -398,35 +441,55 @@ const INLINE_TAG = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]
  * link is kept.
  */
 function stripLinkTargets(s) {
+  return scanLinks(s).out;
+}
+
+/** The link scan behind stripLinkTargets; open is true when a "](" is not completed by a closing ")". */
+function scanLinks(s) {
   let out = '';
+  let open = false;
   let i = 0;
-  const spaces = (j) => { while (s[j] === ' ' || s[j] === '\t') j++; return j; };
   while (i < s.length) {
     const k = s.indexOf('](', i);
     if (k < 0) { out += s.slice(i); break; }
     out += s.slice(i, k + 1);
-    let j = spaces(k + 2);
-    if (s[j] === '<') {
-      const e = s.indexOf('>', j);
-      j = e < 0 ? s.length : e + 1;
-    } else {
-      let depth = 0;
-      while (j < s.length && !/\s/.test(s[j])) {
-        if (s[j] === '\\') { j += 2; continue; }
-        if (s[j] === '(') depth++;
-        else if (s[j] === ')') { if (depth === 0) break; depth--; }
-        j++;
-      }
-    }
-    j = spaces(j);
-    if (s[j] === '"' || s[j] === "'" || s[j] === '(') {
-      const e = s.indexOf(s[j] === '(' ? ')' : s[j], j + 1);
-      j = spaces(e < 0 ? s.length : e + 1);
-    }
-    if (s[j] === ')') j++;
-    i = j;
+    const end = linkEnd(s, k + 2);
+    if (end < 0) { open = true; out += '('; i = k + 2; continue; } // not a link: the "(" is text
+    i = end;
   }
-  return out;
+  return { out, open };
+}
+
+/** Where an inline link that starts its destination at j ends (past its ")"), or -1 when it is not a link. */
+function linkEnd(s, j) {
+  const spaces = (x) => { while (s[x] === ' ' || s[x] === '\t') x++; return x; };
+  j = spaces(j);
+  if (s[j] === '<') {
+    j++;
+    while (j < s.length && s[j] !== '>') {
+      if (s[j] === '<' || s[j] === '\n') return -1;
+      j += s[j] === '\\' ? 2 : 1; // an escaped ">" does not close the destination
+    }
+    if (j >= s.length) return -1;
+    j++;
+  } else {
+    let depth = 0;
+    while (j < s.length && !/\s/.test(s[j])) {
+      if (s[j] === '\\') { j += 2; continue; }
+      if (s[j] === '(') depth++;
+      else if (s[j] === ')') { if (depth === 0) break; depth--; }
+      j++;
+    }
+  }
+  j = spaces(j);
+  if (s[j] === '"' || s[j] === "'" || s[j] === '(') {
+    const close = s[j] === '(' ? ')' : s[j];
+    j++;
+    while (j < s.length && s[j] !== close) j += s[j] === '\\' ? 2 : 1; // an escaped quote does not close the title
+    if (j >= s.length) return -1;
+    j = spaces(j + 1);
+  }
+  return s[j] === ')' ? j + 1 : -1;
 }
 
 /** A thematic break: three or more of one of "-", "*", "_" (spaces between allowed), at 0-3 columns. */
@@ -437,7 +500,30 @@ const THEMATIC = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
  * break, with a letter or digit. (Link reference definitions are refused in governed documents.)
  */
 export function hasProse(text) {
-  return String(text || '').split('\n').some((l) => /^ {0,3}\S/.test(expandTabs(l)) && !THEMATIC.test(expandTabs(l)) && showsText(l));
+  return String(text || '').split('\n').some((l) => /^ {0,3}\S/.test(expandTabs(l)) && !THEMATIC.test(expandTabs(l)) && !containerCode(l) && showsText(l));
+}
+
+/**
+ * True when a line's content, read at its container's content column, is an indented code block: a list
+ * marker followed by five or more spaces, or four or more spaces after a quote marker's one space of padding
+ * or after a marker's padding ("-     out", ">     out", "> -     out").
+ */
+export function containerCode(line) {
+  const s = expandTabs(line);
+  let j = 0;
+  let nested = false;
+  for (;;) {
+    let n = 0;
+    while (s[j + n] === ' ') n++;
+    if (n >= 4) return nested; // at the top level this is indented code (hasProse refuses it separately)
+    j += n;
+    if (s[j] === '>') { j++; if (s[j] === ' ') j++; nested = true; continue; }
+    const m = s.slice(j).match(/^(?:[-*+]|\d{1,9}[.)])( +|$)/);
+    if (!m || THEMATIC.test(s.slice(j))) return false;
+    if (m[1].length >= 5) return true;
+    j += m[0].length;
+    nested = true;
+  }
 }
 
 function expandTabs(line) {
