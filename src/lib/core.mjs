@@ -65,28 +65,61 @@ export function requireRoot(start) {
   return root;
 }
 
-/** Resolve `rel` under `root` and refuse anything that escapes it. */
+const escapesText = (base, p) => {
+  const back = path.relative(base, p);
+  return back.startsWith('..') || path.isAbsolute(back);
+};
+
+/** The kernel's canonical path (realpath.native); a name that is not UTF-8 cannot be compared as text. */
+function nativeReal(p, rel) {
+  const b = fs.realpathSync.native(p, { encoding: 'buffer' });
+  const s = b.toString();
+  if (!Buffer.from(s).equals(b)) throw new LockinError(`path resolves through a name that is not valid UTF-8: ${rel}`, 'E_PATH');
+  return s;
+}
+
+/**
+ * Where the kernel takes `p`: the canonical path of its longest existing head, with the rest appended.
+ * On POSIX `p` is used as spelled, so `..` after a link goes where open() goes.
+ */
+export function kernelPath(p, rel = p) {
+  const tail = [];
+  let head = p;
+  for (;;) {
+    if (fs.existsSync(head)) return path.join(nativeReal(head, rel), ...tail.reverse());
+    const up = path.dirname(head);
+    if (up === head) return path.join(head, ...tail.reverse());
+    tail.push(path.basename(head));
+    head = up;
+  }
+}
+
+/** True when `dir` is `ancestor` or under it, by file identity (case-distinct folders on Windows differ). */
+function sameOrUnder(ancestor, dir) {
+  if (escapesText(ancestor, dir)) return false;
+  const id = (p) => { const s = fs.statSync(p, { bigint: true }); return `${s.dev}:${s.ino}`; };
+  const want = id(ancestor);
+  let a = dir;
+  // Text comparison may fold case (path.win32), so climb to the ancestor's depth and compare identities.
+  while (a.length > ancestor.length && path.dirname(a) !== a) a = path.dirname(a);
+  try { return id(a) === want; } catch { return false; }
+}
+
+/**
+ * Resolve `rel` under `root` and refuse anything that escapes it. A POSIX `rel` with a `..` component is
+ * resolved by the kernel (a link before `..` decides where it goes), and that resolved path is returned,
+ * so the file checked is the file read.
+ */
 export function insideRoot(root, rel) {
-  const abs = path.resolve(root, rel);
-  const escapes = (base, p) => {
-    const back = path.relative(base, p);
-    return back.startsWith('..') || path.isAbsolute(back);
-  };
-  if (escapes(root, abs)) throw new LockinError(`path escapes the repo root: ${rel}`, 'E_PATH');
+  const posixDots = process.platform !== 'win32' && String(rel).split(/[\\/]/).includes('..');
+  const abs = posixDots ? kernelPath(path.isAbsolute(rel) ? rel : `${root}/${rel}`, rel) : path.resolve(root, rel);
+  const realRoot = nativeReal(root, rel);
+  if (escapesText(posixDots ? realRoot : root, abs)) throw new LockinError(`path escapes the repo root: ${rel}`, 'E_PATH');
   // Symlinks must not lead outside the repo either (their content could end up in a model prompt).
   // Check the nearest existing ancestor, so a not-yet-created file under a linked folder is caught too.
   let probe = abs;
   while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
-  // The kernel's own resolution (realpath.native): a link target with `..` after another link is resolved
-  // in file-system order, as the later open() will, never as text. A name that is not UTF-8 cannot be
-  // compared as text, so it is refused.
-  const real = (p) => {
-    const b = fs.realpathSync.native(p, { encoding: 'buffer' });
-    const s = b.toString();
-    if (!Buffer.from(s).equals(b)) throw new LockinError(`path resolves through a name that is not valid UTF-8: ${rel}`, 'E_PATH');
-    return s;
-  };
-  if (escapes(real(root), real(probe))) {
+  if (!sameOrUnder(realRoot, nativeReal(probe, rel))) {
     throw new LockinError(`path resolves outside the repo root through a symlink: ${rel}`, 'E_PATH');
   }
   return abs;

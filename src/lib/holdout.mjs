@@ -30,7 +30,9 @@ export function withoutLockinVars(env) {
 /** The variable's value exactly as set (`qa ` and `qa` can be different folders), or null when blank. */
 function holdoutSetting(env) {
   if (!env) return null;
-  const key = Object.keys(env).find((k) => k.toUpperCase() === HOLDOUT_ENV);
+  // POSIX variable names are case-sensitive: an inherited `lockin_holdout` is another variable. Windows
+  // folds case, so there any spelling is the same variable (the exact one first, should both be passed).
+  const key = HOLDOUT_ENV in env ? HOLDOUT_ENV : WIN ? Object.keys(env).find((k) => k.toUpperCase() === HOLDOUT_ENV) : undefined;
   const raw = key ? env[key] : null;
   return raw && raw.trim() ? raw : null;
 }

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
+  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, kernelPath, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
 } from '../lib/core.mjs';
 import { DEFAULT_CONFIG, LANES, assertNoDrift, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
 import { appendEvent } from '../lib/ledger.mjs';
@@ -258,8 +258,11 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
     // file system ignores it (Windows).
     const runRel = path.relative(root, run.dir).replace(/\\/g, '/');
     const fold = (t) => (process.platform === 'win32' ? t.toLowerCase() : t);
-    const abs = fold(path.resolve(root, String(spec).replace(/\?$/, '').replace('{run}', runRel)));
-    if (skipped.some((id) => { const dirOf = fold(path.resolve(run.dir, id)); return abs === dirOf || abs.startsWith(dirOf + path.sep); })) continue;
+    const given = String(spec).replace(/\?$/, '').replace('{run}', runRel);
+    // A POSIX spelling with `..` goes where the kernel takes it (as insideRoot reads it): compare kernel paths.
+    const byKernel = process.platform !== 'win32' && given.split(/[\\/]/).includes('..');
+    const abs = fold(byKernel ? kernelPath(path.isAbsolute(given) ? given : `${root}/${given}`) : path.resolve(root, given));
+    if (skipped.some((id) => { const dirOf = fold(byKernel ? kernelPath(path.join(run.dir, id)) : path.resolve(run.dir, id)); return abs === dirOf || abs.startsWith(dirOf + path.sep); })) continue;
     parts.push(...collectInput(root, run.dir, String(spec)));
   }
   if (sliceId) {
