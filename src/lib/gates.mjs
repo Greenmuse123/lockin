@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { headings, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
+import { hasProse, headings, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -175,13 +175,37 @@ export function shippedCommit(root, md) {
 
 // ---------- per-stage validators ----------
 
+/** A line with its code spans (a backtick run closed by a run of the same length) replaced by a space. */
+export function stripCodeSpans(s) {
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] !== '`') { out += s[i++]; continue; }
+    let j = i;
+    while (s[j] === '`') j++;
+    let close = -1;
+    for (let k = j; k < s.length; ) {
+      if (s[k] !== '`') { k++; continue; }
+      let m = k;
+      while (s[m] === '`') m++;
+      if (m - k === j - i) { close = m; break; }
+      k = m;
+    }
+    if (close < 0) { out += s.slice(i, j); i = j; } else { out += ' '; i = close; }
+  }
+  return out;
+}
+
 /** A governed section appears at most once: a second copy would be read by a person but not by the gate. */
 function onlyOnce(md, file, names, fail) {
-  // An HTML comment is text a reader never sees; outside code it is refused rather than interpreted.
+  // HTML a reader does not see as written (a comment, or a block such as <pre> or <details>) is refused
+  // outside code rather than interpreted; a governed document is plain Markdown.
   const { code, delims } = headings(md);
   splitLines(md).forEach((l, i) => {
-    if (!code.has(i) && !delims.has(i) && l.replace(/`+[^`]*`+/g, '').includes('<!--')) {
-      fail(`${file}:${i + 1}: an HTML comment hides text from a reader; delete it (or quote "<!--" in a code span)`);
+    if (code.has(i) || delims.has(i)) return;
+    if (stripCodeSpans(l).includes('<!--')) fail(`${file}:${i + 1}: an HTML comment hides text from a reader; delete it (or quote "<!--" in a code span)`);
+    else if (/^ {0,3}<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)/.test(l.replace(/^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*/, ''))) {
+      fail(`${file}:${i + 1}: an HTML block is not read as Markdown; write plain Markdown (a fence for an example)`);
     }
   });
   // Underlined (Setext) headings are refused outright: what is a heading is then decided by "#" lines.
@@ -232,7 +256,7 @@ const VALIDATORS = {
     onlyOnce(md, 'spec.md', ['Problem', 'Goals', 'Non-goals', 'Acceptance criteria'], fail);
     for (const s of ['Problem', 'Goals', 'Non-goals', 'Acceptance criteria']) {
       const body = section(md, s, { evidence: true });
-      if (body === null || !body.trim()) fail(`spec.md needs a non-empty "## ${s}" section`);
+      if (body === null || !hasProse(body)) fail(`spec.md needs a non-empty "## ${s}" section (prose a reader sees, not only code or link definitions)`);
     }
     const body = section(md, 'Acceptance criteria', { evidence: true }) || '';
     const lines = listLines(body);

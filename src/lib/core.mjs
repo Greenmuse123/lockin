@@ -175,12 +175,12 @@ export function estimateTokens(text) {
 
 /** Parse a small YAML subset: `key: value`, `key: [a, b]`, and `key:` followed by `  - item` lines. */
 export function parseFrontMatter(text) {
-  const src = splitLines(text).join('\n'); // a leading byte-order mark is dropped there
-  if (!src.startsWith('---\n')) return { data: {}, body: src };
-  const end = src.indexOf('\n---', 4);
-  if (end === -1) throw new LockinError('front matter has no closing "---"', 'E_FRONTMATTER');
-  const block = src.slice(4, end);
-  const body = src.slice(src.indexOf('\n', end + 1) + 1);
+  const lines = splitLines(text); // a leading byte-order mark is dropped there
+  if (lines[0] !== '---') return { data: {}, body: lines.join('\n') };
+  const close = lines.indexOf('---', 1); // the closer is a whole line: "----" is not one
+  if (close === -1) throw new LockinError('front matter has no closing "---"', 'E_FRONTMATTER');
+  const block = lines.slice(1, close).join('\n');
+  const body = lines.slice(close + 1).join('\n');
   const data = {};
   let listKey = null;
   for (const raw of block.split('\n')) {
@@ -329,7 +329,10 @@ export function frontMatterEnd(lines, { loose = false } = {}) {
 }
 
 /** Markup a reader does not see in a name: link brackets and targets, emphasis and code marks. */
-const unmark = (s) => String(s).replace(/\]\([^)]*\)|\]\[[^\]]*\]/g, '').replace(/[*_`[\]]/g, '');
+const TAG = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^>]*)?\/?>/g;
+const LINK_TARGET = /\]\((?:[^()\\]|\\.|\((?:[^()\\]|\\.)*\))*\)|\]\[[^\]]*\]/g;
+const unmark = (s) => String(s).replace(TAG, '').replace(LINK_TARGET, '').replace(/[*_`[\]]/g, '');
+const MARKUP = /<[!/A-Za-z]|\]\(|\]\[|`/; // a tag or comment, a link, a code span
 
 /**
  * A heading name read loosely, for counting duplicates (fail closed): markup dropped, spaces collapsed,
@@ -340,19 +343,36 @@ export function plainName(name) {
 }
 
 /**
- * True when a heading names the section: its loose name is the section name, or it carries link, HTML or
- * code markup (where the visible text cannot be read without a full parser) and mentions the name.
+ * True when a heading names the section: its visible text (tags, link targets and marks dropped) is the
+ * section name, or it carries a tag, link or code span and mentions the name (fail closed where the visible
+ * text needs a full parser). Parentheses alone are not markup.
  */
 export function namesSection(heading, name) {
   const want = plainName(name);
   const loose = plainName(heading);
-  return loose === want || (/[[\]()<>`\\]/.test(heading) && loose.includes(want));
+  return loose === want || (MARKUP.test(heading) && loose.includes(want));
 }
 
 /** A heading name read strictly, for finding a required section: only spaces and case are forgiven. */
 const exactName = (name) => String(name).replace(/\s+/g, ' ').trim().toLowerCase();
 
 /** A line with tabs expanded to 4-column stops (CommonMark reads structure that way). */
+/**
+ * The text of a list item that starts this line, as evidence: marker at 0-3 columns, then 1-4 columns of
+ * space (tabs expanded; a nonbreaking space is not padding), '' for a bare marker, null otherwise (no
+ * marker, or five or more columns of padding, which make the content an indented code block).
+ */
+export function listItemText(line) {
+  const m = expandTabs(line).match(/^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:( {1,4})(?! )([\s\S]*)|[ \t]*)$/);
+  if (!m) return null;
+  return m[1] ? m[2].trimEnd() : '';
+}
+
+/** True when a block holds prose a reader sees: a line that is not indented code or a link reference definition. */
+export function hasProse(text) {
+  return String(text || '').split('\n').some((l) => l.trim() && /^ {0,3}\S/.test(expandTabs(l)) && !/^ {0,3}\[[^\]]+\]:/.test(l));
+}
+
 function expandTabs(line) {
   if (!line.includes('\t')) return line;
   let out = '';
@@ -416,12 +436,7 @@ export function section(markdown, name, { evidence = false } = {}) {
  * a marker with nothing after it), or null for a line that is not a list item.
  */
 export function listLines(text) {
-  return String(text || '').split('\n').filter((l) => l.trim()).map((l) => {
-    const raw = l.trim();
-    // A marker indented four or more columns is not a list item (indented code, or a nested item).
-    const m = /^ {0,3}\S/.test(expandTabs(l)) ? raw.match(/^(?:[-*+]|\d+[.)])(?:\s+([\s\S]*))?$/) : null;
-    return { raw, item: m ? (m[1] || '').trim() : null };
-  });
+  return String(text || '').split('\n').filter((l) => l.trim()).map((l) => ({ raw: l.trim(), item: listItemText(l) }));
 }
 
 /** Bullet or numbered list items in a block of markdown. */
@@ -429,9 +444,9 @@ export function listItems(text) {
   if (!text) return [];
   return text
     .split('\n')
-    .map((l) => expandTabs(l).match(/^ {0,3}(?:[-*+]|\d+[.)])\s+([\s\S]*)$/)) // every character, a pasted line separator too; four columns in is code
+    .map(listItemText) // every character, a pasted line separator too; indented code is not an item
     .filter(Boolean)
-    .map((m) => m[1].trim())
+    .map((t) => t.trim())
     .filter(Boolean);
 }
 

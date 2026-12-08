@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
+  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, sha256, parseFrontMatter, readJson, readMarkdown, readText, requireRoot, writeJson, writeText,
 } from '../lib/core.mjs';
 import { DEFAULT_CONFIG, LANES, assertNoDrift, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
 import { appendEvent } from '../lib/ledger.mjs';
@@ -451,7 +451,7 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
   const stage = stageById(stageId);
   if (!stage) throw new LockinError(`unknown stage "${stageId}"`, 'E_USAGE');
   const contractRel = `${FACTORY_DIR}/stages/${stageId}/CONTEXT.md`;
-  const contract = readText(insideRoot(root, contractRel)); // a linked contract must not pull in outside files
+  const contract = readMarkdown(insideRoot(root, contractRel)); // a linked contract must not pull in outside files
   if (contract === null) throw new LockinError(`missing contract ${contractRel}`, 'E_CONTRACT', 'lockin init');
   const { data, body } = parseFrontMatter(contract);
   const parts = [{ rel: contractRel, text: body }];

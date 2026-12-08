@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { FACTORY_DIR, insideRoot, parseFrontMatter, readText, sha256, writeText } from './core.mjs';
+import { FACTORY_DIR, insideRoot, parseFrontMatter, readMarkdown, readText, sha256, writeText } from './core.mjs';
 import { readLedger, verifyChain } from './ledger.mjs';
 import { STAGES, factoryPath, ledgerStartProblem, loadConfig, passedProof, listRuns, openRun, proofReaders, readCurrent, readManifest, runsDir } from './factory.mjs';
 
@@ -64,7 +64,7 @@ export function builtinChecks(cfg) {
           if (!fs.existsSync(p)) { problems.push(`${d}: CONTEXT.md missing`); continue; }
           const bytes = fs.statSync(p).size;
           if (bytes > cfg.budgets.contractBytes) problems.push(`${d}: ${bytes} bytes > ${cfg.budgets.contractBytes}`);
-          try { parseFrontMatter(readText(p)); } catch (e) { problems.push(`${d}: ${e.message}`); }
+          try { parseFrontMatter(readMarkdown(p)); } catch (e) { problems.push(`${d}: ${e.message}`); }
         }
         return { ok: problems.length === 0, message: problems.length ? problems.join('; ') : 'all contracts parse and fit budget' };
       },
