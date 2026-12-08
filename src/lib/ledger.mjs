@@ -51,12 +51,41 @@ export function assertChain(file) {
   return events;
 }
 
-export function appendEvent(file, event) {
-  const events = assertChain(file);
-  const prev = events.length ? events[events.length - 1].hash : GENESIS;
-  const body = { ...event, ts: event.ts ?? new Date().toISOString(), prev };
-  const record = { ...body, hash: hashEvent(prev, body) };
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Run fn while holding `<file>.lock`, so concurrent lockin processes append one at a time. */
+function withLock(file, fn) {
+  const lock = `${file}.lock`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.appendFileSync(file, JSON.stringify(record) + '\n');
-  return record;
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    try {
+      fs.closeSync(fs.openSync(lock, 'wx'));
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 60000) { fs.rmSync(lock, { force: true }); continue; } // left by a crash
+      } catch { continue; }
+      if (Date.now() > deadline) throw new LockinError(`ledger is locked by another lockin process: ${lock}`, 'E_LEDGER_LOCKED', 'wait for it, or delete the .lock file if no lockin process is running');
+      sleep(25);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    fs.rmSync(lock, { force: true });
+  }
+}
+
+export function appendEvent(file, event) {
+  // Read, hash and append as one step: two processes must never chain onto the same predecessor.
+  return withLock(file, () => {
+    const events = assertChain(file);
+    const prev = events.length ? events[events.length - 1].hash : GENESIS;
+    const body = { ...event, ts: event.ts ?? new Date().toISOString(), prev };
+    const record = { ...body, hash: hashEvent(prev, body) };
+    fs.appendFileSync(file, JSON.stringify(record) + '\n');
+    return record;
+  });
 }

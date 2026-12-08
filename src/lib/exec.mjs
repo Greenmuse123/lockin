@@ -92,9 +92,20 @@ export function planSpawn(argv, env = process.env, cwd = process.cwd()) {
     const shim = unwrapNpmShim(resolved);
     if (shim) {
       // As the shim would: its own node.exe, else "node" from PATH (this ignores the current directory,
-      // which cmd.exe would also search; a repo-local node.exe is never run). Last resort: this node.
-      const onPath = searchPath('node', env);
-      const node = shim.node || (onPath && !/\.(cmd|bat)$/i.test(onPath) ? onPath : process.execPath);
+      // which cmd.exe would also search; a repo-local node.exe is never run). No silent substitutes.
+      let node = shim.node;
+      if (!node) {
+        const onPath = searchPath('node', env);
+        if (!onPath) throw new LockinError(`${path.basename(resolved)} runs "node" from PATH, and there is none`, 'E_NOT_FOUND', 'install Node.js or put node.exe on PATH');
+        if (!/\.(exe|com)$/i.test(onPath)) {
+          throw new LockinError(
+            `${path.basename(resolved)} would run node through ${onPath}, a wrapper lockin cannot run without a shell`,
+            'E_UNSAFE_ARG',
+            `put node.exe first on PATH, or set the adapter to "cmd": "node", "args": ["${shim.script.replace(/\\/g, '/')}", ...]`,
+          );
+        }
+        node = onPath;
+      }
       return { file: node, args: [shim.script, ...args], verbatim: false, display };
     }
     // A non-npm batch file can only run through cmd.exe, so nothing shell-active may reach it.

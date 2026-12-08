@@ -14,7 +14,7 @@ description: Turn a resolved grill into spec.md (testable acceptance criteria) a
 ## slices.json (03-slice)
 - **Vertical, not horizontal.** Each slice cuts through every layer needed for one visible behavior. The first slice is the thinnest end-to-end path, and proves the architecture before anything else gets built on it.
 - **Small.** About one focused session each. If a slice needs "and", it's two slices.
-- **verify** is a list of argv arrays, run with no shell: `[["node","--test","test/reset.test.mjs"]]`, `[["npx","vitest","run","reset"]]`, `[["npx","playwright","test","reset.spec.ts"]]`. Each command must fail now and pass once the slice is built. Prefer the narrowest command that proves the slice.
+- **verify** is a list of argv arrays, run with no shell: `[["node","--test","test/reset.test.mjs"]]`, `[["npx","vitest","run","reset"]]`, `[["npx","playwright","test","reset.spec.ts"]]`. Each command must fail now and pass once the slice is built. Prefer the narrowest command that proves the slice. Verify commands must leave the tree as they found it (no builds, no generated files outside `fingerprintExclude`): `prove` fails a tree its own verification changed.
 - **blocked_by** only where a real dependency exists. Independent slices can be built in parallel by separate agents; give them disjoint **files**.
 - Gate. It prints every command and locks the file. The human should skim the commands: they run with the user's privileges.
 

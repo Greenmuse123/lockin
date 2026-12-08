@@ -75,7 +75,7 @@ test('the verdict must name the models that were actually dispatched', async () 
   const hash = (await cli(dir, ['prove'])).out.match(/proof ([0-9a-f]{64})/)[1];
   write(dir, `${rd}/05-prove/proof.md`, '# Proof\n');
   write(dir, `${rd}/05-prove/verdict.json`, JSON.stringify({ verdict: 'SHIP', proof: hash, builder_model: 'anthropic/claude', verifier_model: 'acme/beta' }));
-  assert.match((await cli(dir, ['gate'])).err, /does not match the dispatched builder "acme\/alpha"/);
+  assert.match((await cli(dir, ['gate'])).err, /is not a model that was dispatched to build this run \(acme\/alpha\)/);
 });
 
 test('doctor --smoke: passes for an adapter that answers, fails with a fix for one that does not', async () => {

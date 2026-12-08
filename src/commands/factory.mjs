@@ -90,6 +90,11 @@ const GENERATED_BEFORE = {
   ],
 };
 
+// The one change a customized copy must still pick up.
+const MERGE_HINT = {
+  'factory/stages/05-prove/CONTEXT.md': 'the verifier must NOT run prove itself ("prove already ran before you were dispatched; the proof hash is in your prompt"); a verdict counts only for the proof the verifier was dispatched for',
+};
+
 // fingerprintExclude defaults earlier versions wrote into factory/config.json.
 const OLD_DEFAULT_EXCLUDES = [
   ['.git/', 'node_modules/', 'factory/runs/', '.next/', '.turbo/', '.cache/', 'coverage/'],
@@ -170,7 +175,7 @@ export async function init({ flags, io }) {
           report.updated.push(item.rel);
         } else {
           report.kept.push(item.rel);
-          report.notes.push(`${item.rel} is customized and was kept; compare it with ${path.join(PKG_ROOT, 'template', item.rel)} and merge by hand`);
+          report.notes.push(`${item.rel} is customized and was kept; merge by hand from ${path.join(PKG_ROOT, 'template', item.rel)}${MERGE_HINT[item.rel] ? `. What changed: ${MERGE_HINT[item.rel]}` : ''}`);
         }
       } else if (flags.upgrade && item.rel === 'factory/config.json') {
         const migrated = migrateConfig(existing);
@@ -327,7 +332,9 @@ export async function doctor({ flags, io }) {
     add(fs.existsSync(path.join(root, 'AGENTS.md')) ? 'ok' : 'fail', 'AGENTS.md present', 'lockin init');
     const pre = gitHooksDir(root);
     const hook = pre && readText(path.join(pre, 'pre-commit'));
-    add(hook && runsLockinCheck(hook) ? 'ok' : 'warn', `git pre-commit runs lockin check${hook && runsLockinCheck(hook) && hook !== PRE_COMMIT ? ' (from your own hook)' : ''}`, `${CLI} hooks install --git`);
+    const hookOk = Boolean(hook) && runsLockinCheck(hook) && hookRunnable(path.join(pre, 'pre-commit'));
+    const hookNote = !hook ? '' : !hookRunnable(path.join(pre, 'pre-commit')) ? ' (the hook file is not executable, so git skips it)' : hook !== PRE_COMMIT ? (hookOk ? ' (from your own hook)' : ' (your own hook; no top-level line runs it)') : '';
+    add(hookOk ? 'ok' : 'warn', `git pre-commit runs lockin check${hookNote}`, `${CLI} hooks install --git`);
     const settings = readJson(path.join(root, '.claude', 'settings.json'));
     add(hasHook(settings, 'PreToolUse', GUARD_HOOK, GUARD_MATCHER) ? 'ok' : 'warn', 'Claude Code guard hook installed as lockin writes it (matcher, onFailure: block; needs Claude Code 2.1.295+)', `${CLI} hooks install --claude (repairs an edited entry; or install the lockin plugin)`);
   }
@@ -388,12 +395,28 @@ const OLD_PRE_COMMITS = ['#!/bin/sh\n# lockin: every commit must pass the factor
 const isLockinHook = (h, hook) => h && h.command === hook.command && JSON.stringify(h.args) === JSON.stringify(hook.args);
 
 /** True only when lockin's entry is present exactly as installed: same matcher, and the hook object equal key for key (no async, no timeout). */
-/** True when an active (non-comment) line of a shell hook runs `node factory/lockin.mjs check`. */
+/**
+ * True when a shell hook visibly runs `node factory/lockin.mjs check`: a top-level, non-comment line,
+ * before any unconditional `exit`. Anything cleverer is reported as unverified, never as installed.
+ */
 export function runsLockinCheck(text) {
-  return String(text).split(/\r?\n/).some((l) => {
+  for (const l of String(text).split(/\r?\n/)) {
     const t = l.trim();
-    return !t.startsWith('#') && /^(exec\s+)?node\s+["']?(\.\/)?factory\/lockin\.mjs["']?\s+check(\s|$)/.test(t);
-  });
+    if (!t || t.startsWith('#')) continue;
+    if (/^(exec\s+)?node\s+["']?(\.\/)?factory\/lockin\.mjs["']?\s+check(\s|$)/.test(t)) return true;
+    if (/^exit(\s|$)/.test(t)) return false; // nothing after this runs
+  }
+  return false;
+}
+
+/** git skips a hook file it cannot execute (POSIX); Windows has no such bit. */
+function hookRunnable(file) {
+  if (process.platform === 'win32') return true;
+  try {
+    return Boolean(fs.statSync(file).mode & 0o100);
+  } catch {
+    return false;
+  }
 }
 
 function hasHook(settings, event, hook, matcher) {
@@ -422,7 +445,10 @@ export async function hooks({ args, flags, io }) {
       const ours = existing === null || existing === PRE_COMMIT || OLD_PRE_COMMITS.includes(existing.replace(/\r\n/g, '\n'));
       if (!ours && runsLockinCheck(existing)) {
         // The owner's own hook already runs the check: never overwrite it.
-        io.out(`git: ${file} is yours and already runs lockin check; left as is${/--staged/.test(existing) ? '' : ' (add --staged so it checks what is committed)'}`);
+        if (!hookRunnable(file)) {
+          io.err(`git: ${file} is yours and runs lockin check, but it is not executable, so git skips it: chmod +x it`);
+          code = 1;
+        } else io.out(`git: ${file} is yours and already runs lockin check; left as is${/--staged/.test(existing) ? '' : ' (add --staged so it checks what is committed)'}`);
       } else if (!ours) {
         io.err(`git: ${file} exists and is not lockin's; add this line to it yourself:\n  node factory/lockin.mjs check --staged || exit 1`);
         code = 1;

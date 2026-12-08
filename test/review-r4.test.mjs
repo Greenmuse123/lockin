@@ -1,4 +1,5 @@
 // Regression tests for the fourth independent code review (one test per finding).
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -24,17 +25,23 @@ const commitAll = (dir, msg) => {
   git(dir, 'commit', '-q', '-m', msg);
   return git(dir, 'rev-parse', 'HEAD');
 };
+/** git's own blob id for exact bytes, with no filters. */
+const hashOf = (dir, text) => execFileSync('git', ['hash-object', '--no-filters', '--stdin'], { cwd: dir, input: text }).toString().trim();
 const proven = (dir, exclude) => treeFingerprint(dir, exclude, { gitIds: true }).entries;
 
 test('R4-1: each file is read once; its content hash and blob ids come from the same bytes', () => {
   const dir = gitRepo();
   write(dir, 'a.txt', 'a\n');
   write(dir, 'crlf.txt', 'one\r\ntwo\r\n');
+  git(dir, 'config', 'core.autocrlf', 'true');
   const reads = new Map();
   const real = fs.readFileSync;
+  // Swap a.txt on disk right after its one read: any later reader (a git subprocess) would see "B".
   fs.readFileSync = (p, ...rest) => {
     reads.set(String(p), (reads.get(String(p)) || 0) + 1);
-    return real(p, ...rest);
+    const out = real(p, ...rest);
+    if (String(p) === path.join(dir, 'a.txt')) fs.writeFileSync(p, 'B swapped in\n');
+    return out;
   };
   let entries;
   try {
@@ -44,9 +51,10 @@ test('R4-1: each file is read once; its content hash and blob ids come from the 
   }
   for (const f of ['a.txt', 'crlf.txt']) assert.equal(reads.get(path.join(dir, f)), 1, `${f} read once`);
   const a = entries.find((e) => e.path === 'a.txt');
-  assert.equal(a.gitId, git(dir, 'hash-object', '--no-filters', 'a.txt'), 'the in-process blob id is git\'s');
+  assert.equal(a.sha, sha256(Buffer.from('a\n')), 'the content hash is of the original bytes');
+  assert.equal(a.gitId, hashOf(dir, 'a\n'), 'the blob id is of the same original bytes');
   // Committed with line-ending conversion, the CRLF file still matches the proof through gitIdLf.
-  git(dir, 'config', 'core.autocrlf', 'true');
+  write(dir, 'a.txt', 'a\n');
   assert.equal(commitDrift(dir, commitAll(dir, 'x'), entries), null);
 });
 

@@ -242,11 +242,16 @@ const VALIDATORS = {
       const b = normalizeModel(verdict.builder_model);
       const v = normalizeModel(verdict.verifier_model);
       if (cfg.independence && b === v) fail(`independence: verifier model "${v}" equals builder model "${b}"`);
-      const lastBuild = lastBuilderDispatch(run);
       const lastVerify = evidence.slice(evidence.indexOf(proof) + 1).filter((e) => e.type === 'dispatch' && e.role === 'verifier' && e.code === 0).pop();
-      if (lastBuild && normalizeModel(lastBuild.model) !== b) fail(`builder_model "${b}" does not match the dispatched builder "${lastBuild.model}"`);
-      const builtBy = builderDispatches(run).map((e) => e.model).find((m) => lastVerify && normalizeModel(m) === normalizeModel(lastVerify.model));
-      if (cfg.independence && builtBy) fail(`independence: the dispatched verifier "${lastVerify.model}" also built this run`);
+      // Every model that may have built the code in play (legacy records without a stage included).
+      const builders = [...new Set(builderDispatches(run).map((e) => normalizeModel(e.model)))];
+      if (builders.length && !builders.includes(b)) fail(`builder_model "${b}" is not a model that was dispatched to build this run (${builders.join(', ')})`);
+      if (cfg.independence) {
+        // The declared verifier, and the dispatched one if any, must differ from EVERY builder.
+        for (const m of new Set([v, ...(lastVerify ? [normalizeModel(lastVerify.model)] : [])])) {
+          if (builders.includes(m)) fail(`independence: verifier "${m}" also built this run`);
+        }
+      }
       if (lastVerify && normalizeModel(lastVerify.model) !== v) fail(`verifier_model "${v}" does not match the dispatched verifier "${lastVerify.model}"`);
       if (cfg.requireDispatchedVerifier) {
         if (!lastVerify) {

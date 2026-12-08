@@ -22,8 +22,10 @@ First public release.
 - `fingerprintExclude`: a trailing `/` marks a folder, anything else an exact path; `.env` is excluded by default.
 - Artifact hashes ignore CRLF vs LF; records from earlier formats still verify.
 - `check --staged` (used by the pre-commit hook) refuses staged run evidence that differs from what was checked. `hooks install` keeps your own pre-commit hook.
-- `prove` fixes the candidate tree before verification and fails if the slices change it. Blob ids are computed in-process from the bytes that were hashed; only line-ending conversion is accepted as a git filter.
-- Executable bits come from the file system wherever it has them; symlink targets are compared byte for byte.
+- `prove` fingerprints the tree before and after verification and fails if the slices left it changed (net changes only; verify commands should be read-only). Blob ids are computed in-process from the bytes that were hashed; only line-ending conversion is accepted as a git filter.
+- Executable bits come from the file system wherever it has them (the owner bit, as git reads it); symlink targets are compared byte for byte. CRLF content matches an LF commit only where git's attributes or `core.autocrlf` say git converts it.
+- Ledger appends are serialized across processes with a lock file; each dispatch writes its own transcript. A passed proof's sealed manifest must be present (`artifacts-intact`), and `check --staged` reads raw index blobs.
+- A verdict's builder may be any model dispatched to build the run; independence is checked against all of them, external verifiers included.
 - `check --staged` checks the ledgers and artifacts exactly as the index holds them. An emptied ledger fails `ledgers-intact`.
 - Independence holds against every model that may have built the run, legacy records included.
 - `init --upgrade` replaces generated files that are still unchanged (the 05 contract, the default `fingerprintExclude`) and names the customized ones to merge by hand.

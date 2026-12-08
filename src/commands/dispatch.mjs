@@ -52,8 +52,10 @@ export async function dispatch({ args, flags, io }) {
   io.err(`[lockin] dispatch ${role} -> ${adapter.model} (${argv.join(' ')}), ${ctx.bytes} bytes of context`);
   const r = await runArgv(argv, { cwd: root, input: prompt, timeoutSec: cfg.dispatchTimeoutSec, env: scrubEnv(io.env), tee: { stdout: io.stdout, stderr: io.stderr } });
   const n = run.events.filter((e) => e.type === 'dispatch').length + 1;
-  const logFile = path.join(run.dir, run.stageId, `dispatch-${String(n).padStart(2, '0')}-${role}.log`);
-  fs.writeFileSync(logFile, r.fullStdout);
+  // Unique per dispatch, so two dispatches running at once never overwrite each other's transcript.
+  const logFile = path.join(run.dir, run.stageId, `dispatch-${String(n).padStart(2, '0')}-${role}-${Date.now().toString(36)}-${process.pid}.log`);
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  fs.writeFileSync(logFile, r.fullStdout, { flag: 'wx' });
   const decided = proof ? parseVerdict(r.fullStdout) : null;
   if (proof) io.err(decided ? `[lockin] verifier verdict: ${decided.verdict} for proof ${decided.proof.slice(0, 12)}` : '[lockin] the verifier printed no LOCKIN_VERDICT line; the 05 gate will refuse its verdict');
   run.log({

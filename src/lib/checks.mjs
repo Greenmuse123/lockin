@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseFrontMatter, readText, writeText } from './core.mjs';
+import { parseFrontMatter, readText, sha256, writeText } from './core.mjs';
 import { readLedger, verifyChain } from './ledger.mjs';
 import { factoryPath, ledgerStartProblem, listRuns, openRun, runsDir } from './factory.mjs';
 
@@ -79,6 +79,13 @@ export function builtinChecks(cfg) {
           try {
             const run = openRun(root, id);
             if (run.drift.length) drifted.push(`${id}: ${run.drift.join(', ')}`);
+            // A passed 05 is only checkable at 06 (or later, from a fresh clone) with its sealed manifest.
+            const proof = run.evidence('05-prove').filter((e) => e.type === 'proof').pop();
+            if (proof && proof.manifest && run.events.some((e) => e.type === 'gate_pass' && e.stage === '05-prove')) {
+              const text = readText(path.join(run.dir, proof.manifest));
+              if (text === null) drifted.push(`${id}: proof manifest ${proof.manifest} is missing`);
+              else if (sha256(text) !== proof.manifestHash) drifted.push(`${id}: proof manifest ${proof.manifest} was edited`);
+            }
           } catch (e) {
             // A run that can't be opened can't be inspected, and that is a failure, not a pass.
             drifted.push(`${id}: cannot be inspected (${e.message})`);
@@ -108,16 +115,34 @@ export function stagedCheck() {
       let staged;
       try {
         differ = gitOut(['diff', '--name-only', '-z', '--', 'factory/runs']).split('\0').filter(Boolean);
-        staged = gitOut(['ls-files', '-z', '--', 'factory/runs']).split('\0').filter(Boolean);
+        staged = gitOut(['ls-files', '-s', '-z', '--', 'factory/runs']).split('\0').filter(Boolean).map((rec) => {
+          const tab = rec.indexOf('\t');
+          return { path: rec.slice(tab + 1), id: rec.slice(0, tab).split(' ')[1] };
+        });
       } catch {
         return { ok: false, message: 'could not read the git index (is this a git repository?)' };
       }
       if (differ.length) return { ok: false, message: `staged run files differ from the working tree; stage or restore them: ${differ.slice(0, 3).join(', ')}` };
-      // Check the index itself: the ledgers and artifacts exactly as the commit will hold them. A passed
-      // artifact that was never staged (an untracked grill.md) is missing there, and that fails.
+      // Check the index itself: the ledgers and artifacts exactly as the commit will hold them, read as raw
+      // blobs (no checkout filters). A passed artifact or proof manifest that was never staged is missing
+      // there, and that fails.
       const snap = fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-staged-'));
       try {
-        if (staged.length) gitOut(['checkout-index', '-z', '--stdin', `--prefix=${snap.replace(/\\/g, '/')}/`], `${staged.join('\0')}\0`);
+        if (staged.length) {
+          const blobs = execFileSync('git', ['cat-file', '--batch'], {
+            cwd: root, input: `${staged.map((s) => s.id).join('\n')}\n`, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 512 * 1024 * 1024,
+          });
+          let at = 0;
+          for (const s of staged) {
+            const nl = blobs.indexOf(0x0a, at);
+            const size = Number(blobs.subarray(at, nl).toString().split(' ')[2]);
+            const body = blobs.subarray(nl + 1, nl + 1 + size);
+            at = nl + 1 + size + 1;
+            const dest = path.join(snap, ...s.path.split('/'));
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            fs.writeFileSync(dest, body);
+          }
+        }
         const problems = [];
         for (const c of builtinChecks({ budgets: {} }).filter((x) => x.id === 'ledgers-intact' || x.id === 'artifacts-intact')) {
           const r = normalizeResult(c.run(snap));

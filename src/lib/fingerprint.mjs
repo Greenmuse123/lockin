@@ -48,10 +48,40 @@ const git = (cwd, args) => gitBuf(cwd, args).toString();
 const isRepo = (abs) => fs.existsSync(path.join(abs, '.git'));
 const under = (repo, p) => (repo ? p.slice(repo.length + 1) : p);
 
-/** Link target bytes as hex. POSIX keeps them exactly; Windows reports "\" where git stores "/". */
-function targetHex(buf) {
+/**
+ * A link target read from the file system, as hex. POSIX keeps the bytes exactly; Windows reports "\"
+ * where git stores "/", so only there (and only on this side) is it rewritten.
+ */
+function fsTargetHex(buf) {
   if (process.platform !== 'win32') return buf.toString('hex');
   return Buffer.from(buf.toString('utf8').replace(/\\/g, '/'), 'utf8').toString('hex');
+}
+
+/** Git's executable mode means the owner may execute (100755); group or other bits alone don't count. */
+const ownerExec = (mode) => Boolean(mode & 0o100);
+
+/** Whether `git add` would turn CRLF into LF for this path: its attributes, else core.autocrlf. */
+function lineEndingRules(cwd, paths) {
+  let autocrlf = 'false';
+  try { autocrlf = git(cwd, ['config', 'core.autocrlf']).trim().toLowerCase(); } catch { /* unset */ }
+  const attrs = new Map();
+  if (paths.length) {
+    const out = execFileSync('git', ['check-attr', '-z', '--stdin', 'text', 'eol'], {
+      cwd, input: `${paths.join('\0')}\0`, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 512 * 1024 * 1024,
+    }).toString().split('\0');
+    for (let i = 0; i + 2 < out.length; i += 3) {
+      const a = attrs.get(out[i]) || {};
+      a[out[i + 1]] = out[i + 2];
+      attrs.set(out[i], a);
+    }
+  }
+  return (p) => {
+    const a = attrs.get(p) || {};
+    if (a.text === 'unset') return false; // -text, binary: stored exactly as is
+    if (a.text === 'set' || a.text === 'auto') return true;
+    if (a.eol && a.eol !== 'unspecified') return true; // eol implies text
+    return autocrlf === 'true' || autocrlf === 'input';
+  };
 }
 
 function objectFormat(cwd) {
@@ -85,7 +115,11 @@ function indexModes(cwd) {
 export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false } = {}) {
   const all = [...new Set([...DEFAULT_EXCLUDE, ...exclude])];
   const out = [];
-  const bytesOf = new Map();
+  const formats = new Map(); // repo -> object format, or null outside git
+  const formatOf = (repo) => {
+    if (!formats.has(repo)) formats.set(repo, isRepo(path.join(root, repo)) ? objectFormat(path.join(root, repo)) : null);
+    return formats.get(repo);
+  };
   const visit = (dir, repo) => {
     for (const ent of readDir(path.join(root, dir))) {
       const rel = dir ? `${dir}/${ent.name}` : ent.name;
@@ -94,7 +128,7 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
       if (isExcluded(rel, all, ent.isDirectory() && !ent.isSymbolicLink())) continue;
       if (ent.isSymbolicLink()) {
         // Hash the link itself, never follow it (no loops, no reads outside the repo).
-        out.push({ path: rel, repo, kind: 'link', target: targetHex(fs.readlinkSync(abs, { encoding: 'buffer' })) });
+        out.push({ path: rel, repo, kind: 'link', target: fsTargetHex(fs.readlinkSync(abs, { encoding: 'buffer' })) });
       } else if (ent.isDirectory()) {
         if (isRepo(abs)) {
           let head;
@@ -103,10 +137,15 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
           visit(rel, rel);
         } else visit(rel, repo);
       } else if (ent.isFile()) {
+        // Every hash of this file comes from this one buffer, which is dropped before the next file.
         const bytes = fs.readFileSync(abs);
         const e = { path: rel, repo, kind: 'file', exec: false, sha: sha256(bytes) };
-        if (_fs.modes) e.exec = Boolean(fs.statSync(abs).mode & 0o111);
-        if (gitIds) bytesOf.set(e, bytes);
+        if (_fs.modes) e.exec = ownerExec(fs.statSync(abs).mode);
+        const format = gitIds ? formatOf(repo) : null;
+        if (format) {
+          e.gitId = blobId(bytes, format);
+          if (bytes.includes('\r\n') && !bytes.includes(0)) e.gitIdLf = blobId(Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1'), format);
+        }
         out.push(e);
       }
     }
@@ -121,13 +160,11 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
       const modes = indexModes(cwd);
       for (const e of files) e.exec = modes.get(under(repo, e.path)) === '100755';
     }
-    if (gitIds) {
-      const format = objectFormat(cwd);
-      for (const e of files) {
-        const bytes = bytesOf.get(e);
-        e.gitId = blobId(bytes, format);
-        if (bytes.includes('\r\n') && !bytes.includes(0)) e.gitIdLf = blobId(Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1'), format);
-      }
+    // The LF blob id is acceptable only where git itself would convert line endings (not for -text).
+    const withLf = files.filter((e) => e.gitIdLf);
+    if (withLf.length) {
+      const converts = lineEndingRules(cwd, withLf.map((e) => under(repo, e.path)));
+      for (const e of withLf) if (!converts(under(repo, e.path))) delete e.gitIdLf;
     }
   }
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -188,7 +225,7 @@ export function commitDrift(root, sha, entries, exclude = DEFAULT_EXCLUDE) {
         else if ((t.mode === '100755') !== e.exec) problems.push(`${e.path} has a different executable bit in the commit`);
       } else if (e.kind === 'link') {
         if (!t || t.mode !== '120000') problems.push(`${e.path} (symlink) is not a symlink in the commit`);
-        else if (targetHex(gitBuf(cwd, ['cat-file', 'blob', t.id])) !== e.target) problems.push(`${e.path} points somewhere else in the commit`);
+        else if (gitBuf(cwd, ['cat-file', 'blob', t.id]).toString('hex') !== e.target) problems.push(`${e.path} points somewhere else in the commit`);
       } else if (e.kind === 'submodule') {
         if (!t || t.type !== 'commit') problems.push(`${e.path} (submodule) is not a submodule in the commit`);
         else if (t.id !== e.head) problems.push(`${e.path} is at ${e.head.slice(0, 12)} but the commit pins ${t.id.slice(0, 12)}`);
