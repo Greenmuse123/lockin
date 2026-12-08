@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { FACTORY_DIR, insideRoot, parseFrontMatter, readText, sha256, writeText } from './core.mjs';
 import { readLedger, verifyChain } from './ledger.mjs';
-import { STAGES, factoryPath, ledgerStartProblem, listRuns, openRun, readCurrent, readManifest, runsDir } from './factory.mjs';
+import { STAGES, factoryPath, latestProof, ledgerStartProblem, listRuns, openRun, readCurrent, readManifest, runsDir } from './factory.mjs';
 
 export const STUB_MARKER = 'LOCKIN_STUB';
 /**
@@ -108,7 +108,7 @@ export function builtinChecks(cfg) {
             // the proof it passed on.
             const ev = run.evidence('05-prove');
             const passAt = ev.findLastIndex((e) => e.type === 'gate_pass' && e.stage === '05-prove');
-            const proof = passAt < 0 ? null : ev.slice(0, passAt).filter((e) => e.type === 'proof').pop();
+            const proof = passAt < 0 ? null : latestProof(ev.slice(0, passAt)).proof;
             // A proof from before sealed manifests has nothing to check here; 06 explains its options.
             if (proof && proof.manifest) {
               const text = readManifest(run, proof.manifest); // a linked manifest is refused

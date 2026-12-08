@@ -358,3 +358,21 @@ export function lastBuilderDispatch(run) {
 export function stageById(id) {
   return STAGES.find((s) => s.id === id) || null;
 }
+
+/**
+ * The proof that counts among a stage's evidence: the result of the latest started prove attempt. Each
+ * attempt logs proof_started with an id, then one proof with that id. An attempt with no result yet leaves
+ * no proof (incomplete), and a result from another, overlapping attempt never stands in for it. Ledgers
+ * from before attempt ids fall back to the order of events.
+ */
+export function latestProof(evidence) {
+  const start = evidence.filter((e) => e.type === 'proof_started').pop();
+  const proofs = evidence.filter((e) => e.type === 'proof');
+  if (!start) return { proof: proofs.pop() || null, incomplete: false };
+  if (start.attempt) {
+    const proof = proofs.filter((p) => p.attempt === start.attempt).pop() || null;
+    return { proof, incomplete: !proof };
+  }
+  const last = evidence.filter((e) => e.type === 'proof' || e.type === 'proof_started').pop();
+  return last.type === 'proof' ? { proof: last, incomplete: false } : { proof: null, incomplete: true };
+}

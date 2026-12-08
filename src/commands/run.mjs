@@ -1,8 +1,9 @@
 // Run lifecycle: new, status, gate, approve, verify, prove.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { LockinError, findRoot, requireRoot, sha256, writeText } from '../lib/core.mjs';
-import { HASH_FORMAT, STAGES, assertNoDrift, createRun, listRuns, loadConfig, manifestFile, openRun, stageById, stagesFor } from '../lib/factory.mjs';
+import { HASH_FORMAT, STAGES, assertNoDrift, createRun, latestProof, listRuns, loadConfig, manifestFile, openRun, stageById, stagesFor } from '../lib/factory.mjs';
 import { readLedger } from '../lib/ledger.mjs';
 import {
   approvalFor, artifactHash, isRed, lockedSlices, orderSlices, runSliceVerify, validateStage,
@@ -111,7 +112,8 @@ export async function status({ flags, io }) {
       : `lockin: run ${run.id} is done. Start the next: ${CLI} new "<title>"`);
     return 0;
   }
-  const proof = run.evidence('05-prove').filter((e) => e.type === 'proof').pop();
+  const attempt = latestProof(run.evidence('05-prove'));
+  const proof = attempt.proof;
   if (flags.json) {
     io.out(JSON.stringify({ run: run.id, title: run.meta.title, lane: run.lane, stage: run.stageId, next: nextText || null, drift: run.drift, proof: proof ? proof.hash : null, ...summarize(run.events) }, null, 2));
     return 0;
@@ -133,7 +135,8 @@ export async function status({ flags, io }) {
       }
     }
   }
-  if (proof) io.out(`proof ${proof.hash} (${proof.ok ? 'passed' : 'FAILED'})`);
+  if (attempt.incomplete) io.out(`proof: the latest prove did not record a result; run ${CLI} prove again`);
+  else if (proof) io.out(`proof ${proof.hash} (${proof.ok ? 'passed' : 'FAILED'})`);
   if (proof && proof.ok && !proof.manifest && run.stageId === '06-ship') {
     io.out(`note: this proof predates sealed manifests. To ship by commit SHA: ${CLI} rewind 05-prove, then prove again. A pull request URL ships it unverified.`);
   }
@@ -244,20 +247,19 @@ export async function prove({ flags, io }) {
   // The candidate is fixed BEFORE verification. If a slice rewrites part of it (a build step that an
   // earlier slice already tested), no slice can be said to have passed the tree that would be certified.
   const gitIds = fs.existsSync(path.join(root, '.git'));
-  // A tree the proof cannot cover (a FIFO or socket, an unreadable folder) is a FAILED proof in the ledger,
-  // so an earlier passing proof can't count again once the tree looks the same.
-  const failProof = (e, slices) => {
-    const rec = run.log({ type: 'proof', ok: false, error: e.message, slices });
-    io.err(`proof ${rec.hash} FAILED: ${e.message}${e.fix ? `\n  fix: ${e.fix}` : ''}`);
-    return 1;
-  };
-  run.log({ type: 'proof_started' }); // gate 05 refuses an earlier proof until this attempt records a result
-  let before;
-  try { before = treeFingerprint(root, cfg.fingerprintExclude, { gitIds }); } catch (e) { return failProof(e, []); }
-  // Anything that stops the attempt after this point (a slice program missing from PATH, a refused manifest
-  // write, a tree the proof cannot cover) is recorded as a failed proof with the slice results so far.
-  let logged = false;
+  // Each attempt has an id, logged at its start and on its one result. Gate 05, status and dispatch use the
+  // result of the latest started attempt: an attempt that never recorded a result (it was interrupted, or
+  // its ledger append failed) leaves no proof that counts, and overlapping attempts can't stand in for each
+  // other.
+  const attempt = crypto.randomBytes(8).toString('hex');
+  run.log({ type: 'proof_started', attempt });
+  // Anything that stops the attempt (a tree the proof cannot cover, a slice program that is gone, a refused
+  // manifest write) becomes its failed result, with the slice results so far. Logging that result is outside
+  // this conversion: an error while appending it propagates and is never followed by a second result.
+  let result;
+  let stopped = null;
   try {
+    const before = treeFingerprint(root, cfg.fingerprintExclude, { gitIds });
     for (const s of orderSlices(locked.slices)) {
       const r = await runSliceVerify(root, cfg, s);
       printResults(io, `slice ${s.id}`, r);
@@ -323,15 +325,19 @@ export async function prove({ flags, io }) {
     const manifestText = JSON.stringify(fp.entries);
     const manifestRel = `proofs/${fp.hash}.json`;
     writeText(manifestFile(run, manifestRel), manifestText); // never through a linked proofs folder or file
-    const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, manifest: manifestRel, manifestHash: sha256(manifestText), slices: summary, ...(holdout ? { holdout } : {}), ...(changed ? { changedDuringProof: changed.slice(0, 50) } : {}) });
-    logged = true; // set only once the append returned: an error after it keeps the recorded result
-    io.out(`proof ${rec.hash} ${ok ? 'PASSED' : 'FAILED'} over ${fp.files} files`);
-    if (ok) io.out(`next: ${CLI} dispatch verifier. It inspects the real behavior against THIS proof (it must not run prove again), prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "${rec.hash}"`);
-    return ok ? 0 : 1;
+    result = { type: 'proof', attempt, ok, fingerprint: fp.hash, files: fp.files, manifest: manifestRel, manifestHash: sha256(manifestText), slices: summary, ...(holdout ? { holdout } : {}), ...(changed ? { changedDuringProof: changed.slice(0, 50) } : {}) };
   } catch (e) {
-    if (logged) throw e;
-    return failProof(e, summary);
+    stopped = e;
+    result = { type: 'proof', attempt, ok: false, error: e.message, slices: summary };
   }
+  const rec = run.log(result);
+  if (stopped) {
+    io.err(`proof ${rec.hash} FAILED: ${stopped.message}${stopped.fix ? `\n  fix: ${stopped.fix}` : ''}`);
+    return 1;
+  }
+  io.out(`proof ${rec.hash} ${result.ok ? 'PASSED' : 'FAILED'} over ${result.files} files`);
+  if (result.ok) io.out(`next: ${CLI} dispatch verifier. It inspects the real behavior against THIS proof (it must not run prove again), prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "${rec.hash}"`);
+  return result.ok ? 0 : 1;
 }
 
 export { readLedger };

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { _platform, planSpawn, runArgv } from '../src/lib/exec.mjs';
 import { tmpDir, write } from './helpers.mjs';
@@ -67,6 +68,7 @@ test('relative commands resolve against the repo cwd, not the caller', () => {
   const dir = tmpDir();
   write(dir, 'bin/tool.mjs', '');
   const plan = planSpawn(['./bin/tool.mjs'], process.env, dir);
-  assert.equal(plan.file, path.join(dir, 'bin', 'tool.mjs'));
+  // POSIX keeps the spelling (`/./bin/tool.mjs`) so `..` after a link resolves as the kernel does: compare files.
+  assert.equal(fs.realpathSync.native(plan.file), fs.realpathSync.native(path.join(dir, 'bin', 'tool.mjs')));
   assert.throws(() => planSpawn(['./bin/tool.mjs'], process.env, tmpDir()), /not found/);
 });

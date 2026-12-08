@@ -219,7 +219,7 @@ export function headings(markdown) {
   const out = [];
   let fence = null;
   for (let i = 0; i < lines.length; i++) {
-    const open = lines[i].match(/^ {0,3}(`{3,}|~{3,})/);
+    const open = lines[i].match(/^ {0,3}(`{3,}(?!.*`)|~{3,})/); // a backtick opener has no backtick after it (that is inline code)
     if (fence) {
       if (open && open[1][0] === fence[0] && open[1].length >= fence.length && /^ {0,3}(`+|~+)\s*$/.test(lines[i])) fence = null;
       continue;
@@ -244,6 +244,17 @@ export function section(markdown, name) {
   if (k < 0) return null;
   const end = k + 1 < list.length ? list[k + 1].line : lines.length;
   return lines.slice(list[k].line + 1, end).join('\n').trim();
+}
+
+/**
+ * Every non-blank line of a markdown block, classified once: `item` is the text after a list marker ('' for
+ * a marker with nothing after it), or null for a line that is not a list item.
+ */
+export function listLines(text) {
+  return String(text || '').split('\n').map((l) => l.trim()).filter(Boolean).map((raw) => {
+    const m = raw.match(/^(?:[-*+]|\d+[.)])(?:\s+([\s\S]*))?$/);
+    return { raw, item: m ? (m[1] || '').trim() : null };
+  });
 }
 
 /** Bullet or numbered list items in a block of markdown. */

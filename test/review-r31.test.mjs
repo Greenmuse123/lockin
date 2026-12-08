@@ -121,8 +121,12 @@ test('R31-6: a fixture whose worker never starts still cleans up its runner', as
   const run = runArgv(['node', 'runner.mjs'], { cwd: dir, timeoutSec: 60 });
   let runner = null;
   try {
-    for (const t = Date.now(); !fs.existsSync(path.join(dir, 'runner.pid')); ) if (Date.now() - t > 10000) throw new Error('no runner');
-    runner = Number(fs.readFileSync(path.join(dir, 'runner.pid'), 'utf8'));
+    // The file can exist before its digits are written: wait for a positive pid (pid 0 would name this group).
+    for (const t = Date.now(); !(runner > 0); ) {
+      if (Date.now() - t > 10000) throw new Error('no runner');
+      const file = path.join(dir, 'runner.pid');
+      runner = fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) : null;
+    }
     await assert.rejects(workerPid(dir, 1000), /never started/);
   } finally {
     cleanupRunner(dir);

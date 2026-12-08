@@ -2,8 +2,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { insideRoot, listItems, placeholders, readJson, readText, section, sectionCount, sha256 } from './core.mjs';
-import { builderDispatches, bundleHash, lastBuilderDispatch, normalizeModel, readManifest, recordedHashMatches } from './factory.mjs';
+import { insideRoot, listItems, listLines, placeholders, readJson, readText, section, sectionCount, sha256 } from './core.mjs';
+import { builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
 import { checkFiles, loadCheck, runAllChecks, selfTest } from './checks.mjs';
@@ -222,13 +222,13 @@ const VALIDATORS = {
       if (body === null || !body.trim()) fail(`spec.md needs a non-empty "## ${s}" section`);
     }
     const body = section(md, 'Acceptance criteria') || '';
-    const items = listItems(body);
+    const lines = listLines(body);
+    for (const l of lines.filter((x) => x.item === '')) fail(`"## Acceptance criteria" has an empty list item: "${l.raw}"`);
+    const items = lines.filter((x) => x.item).map((x) => x.item);
     if (items.length === 0) fail('acceptance criteria must be unchecked checkbox items: "- [ ] user can ..."');
     if (items.some((i) => /^\[[xX]\]/.test(i))) fail('acceptance criteria start unchecked ("- [ ]"); nothing is proven yet at 02-spec');
     for (const i of items.filter((x) => !/^\[[ xX]\]\s+\S/.test(x))) fail(`every acceptance criterion is a "- [ ]" checkbox; this one is not: "${i}"`);
-    for (const l of body.split('\n').filter((x) => x.trim() && !/^\s*(?:[-*+]|\d+[.)])\s+/.test(x))) {
-      fail(`"## Acceptance criteria" holds only checkbox items; stray text: "${l.trim()}"`);
-    }
+    for (const l of lines.filter((x) => x.item === null)) fail(`"## Acceptance criteria" holds only checkbox items; stray text: "${l.raw}"`);
     noPlaceholders(md, 'spec.md', fail);
   },
 
@@ -274,12 +274,11 @@ const VALIDATORS = {
   async '05-prove'(ctx) {
     const { root, cfg, run, fail } = ctx;
     const evidence = run.evidence('05-prove');
-    const proof = evidence.filter((e) => e.type === 'proof').pop();
+    // The result of the latest started attempt (latestProof): an attempt with no result leaves no proof.
+    const attempt = latestProof(evidence);
+    if (attempt.incomplete) return fail('the latest prove did not record a result; run lockin prove again');
+    const proof = attempt.proof;
     if (!proof) return fail('no proof recorded since this stage opened (lockin prove)');
-    // Every prove records its start first: a start with no result after it is an attempt that never
-    // recorded how it ended, and the proof before it no longer counts.
-    const lastAttempt = evidence.filter((e) => e.type === 'proof' || e.type === 'proof_started').pop();
-    if (lastAttempt.type === 'proof_started') return fail('the latest prove did not record a result; run lockin prove again');
     if (!proof.ok) fail('latest proof failed; fix and re-run lockin prove');
     const hidden = committedHoldout(run);
     if (!hidden && cfg.holdout) fail('config "holdout" is on, but this run committed no hidden scenarios at 03-slice; rewind 03-slice so the gate commits to them, then build and prove again');
@@ -330,7 +329,7 @@ const VALIDATORS = {
     const md = readText(artifactPath(run, '06-ship', 'ship.md'));
     if (md === null) return fail('06-ship/ship.md missing');
     noPlaceholders(md, 'ship.md', fail);
-    const proof = run.evidence('05-prove').filter((e) => e.type === 'proof').pop();
+    const proof = latestProof(run.evidence('05-prove')).proof;
     if (!proof || !proof.ok) return fail('no passing proof in this run');
     let now = null;
     try { now = treeFingerprint(root, cfg.fingerprintExclude); } catch (e) { return fail(e.fix ? `${e.message} (${e.fix})` : e.message); }
@@ -369,9 +368,11 @@ const VALIDATORS = {
     if (body === null) return fail('retro.md needs a "## Corrections" section (each item ends in "check: <id>" or "prose: <why>", or write "none")');
     if (!body.trim()) return fail('"## Corrections" is empty: list each correction, or write "none"');
     const isNone = /^none\.?$/i.test(body.trim());
-    const stray = body.split('\n').filter((l) => l.trim() && !/^\s*(?:[-*+]|\d+[.)])\s+/.test(l));
-    if (!isNone && stray.length) fail(`"## Corrections" must be a list or exactly "none"; stray text: "${stray[0].trim()}"`);
-    const items = isNone ? [] : listItems(body);
+    const lines = isNone ? [] : listLines(body);
+    const stray = lines.filter((x) => x.item === null);
+    if (stray.length) fail(`"## Corrections" must be a list or exactly "none"; stray text: "${stray[0].raw}"`);
+    for (const l of lines.filter((x) => x.item === '')) fail(`"## Corrections" has an empty list item: "${l.raw}"`);
+    const items = lines.filter((x) => x.item).map((x) => x.item);
     const known = new Map();
     for (const f of checkFiles(root)) {
       try {
@@ -384,7 +385,7 @@ const VALIDATORS = {
     let prose = 0;
     for (const item of items) {
       const check = item.match(/\bcheck:\s*([a-z0-9][a-z0-9-]*)\s*\.?\s*$/i);
-      const proseM = item.match(/\bprose:\s*(\S.*)$/i);
+      const proseM = item.match(/\bprose:\s*(\S[\s\S]*)$/i); // the whole preserved text, line separators too
       if (check) {
         const c = known.get(check[1]);
         if (!c) { fail(`correction points to check "${check[1]}" but factory/checks has no such check`); continue; }

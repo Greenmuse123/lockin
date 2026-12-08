@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { LockinError, requireRoot, sha256 } from '../lib/core.mjs';
-import { assertNoDrift, builderDispatches, loadConfig, normalizeModel, openRun } from '../lib/factory.mjs';
+import { assertNoDrift, builderDispatches, latestProof, loadConfig, normalizeModel, openRun } from '../lib/factory.mjs';
 import { planSpawn, runArgv } from '../lib/exec.mjs';
 import { withoutLockinVars } from '../lib/holdout.mjs';
 import { buildContext } from './factory.mjs';
@@ -43,7 +43,9 @@ export async function dispatch({ args, flags, io }) {
   }
 
   const ctx = buildContext(root, cfg, run, run.stageId, flags.slice);
-  const proof = role === 'verifier' ? run.evidence('05-prove').filter((e) => e.type === 'proof').pop() : null;
+  const proven = role === 'verifier' ? latestProof(run.evidence('05-prove')) : null;
+  if (proven && proven.incomplete) throw new LockinError('the latest prove did not record a result, so there is no proof to verify', 'E_STAGE', 'node factory/lockin.mjs prove');
+  const proof = proven ? proven.proof : null;
   if (role === 'verifier' && !proof) throw new LockinError('nothing to verify yet: run prove first', 'E_STAGE', 'node factory/lockin.mjs prove');
   const preamble = role === 'verifier' && !cfg.independence ? PREAMBLE.verifierSameModel : PREAMBLE[role];
   const prompt = `${preamble || `You are the ${role}.`}${proof ? verdictInstructions(proof.hash) : ''}\n\n${ctx.text}`;
