@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { insideRoot, listItems, listLines, nameLines, placeholders, readJson, readText, section, sectionCount, sha256 } from './core.mjs';
+import { headings, insideRoot, listItems, listLines, nameLines, placeholders, readJson, readText, section, sha256, underlineLines } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -177,11 +177,15 @@ export function shippedCommit(root, md) {
 
 /** A governed section appears at most once: a second copy would be read by a person but not by the gate. */
 function onlyOnce(md, file, names, fail) {
+  // Underlined (Setext) headings are refused outright: what is a heading is then decided by "#" lines.
+  for (const i of underlineLines(md)) fail(`${file}:${i + 1}: a line of only "-" or "=" right under text makes that text a heading; use "## " headings (and a blank line above a "---" rule)`);
   for (const n of names) {
-    // The parsed count, or the parser-free count of lines that name the section, whichever is larger:
-    // Markdown a person reads as a second section never slips past a parser corner case.
-    const c = Math.max(sectionCount(md, n), nameLines(md, n));
-    if (c > 1) fail(`${file} has ${c} "## ${n}" sections; keep one`);
+    // Every place a person could read as this section: parsed headings, and (parser-free) every line whose
+    // only words are the name. Their union is counted, one heading counting once.
+    const parsed = headings(md).list.filter((h) => h.level === 2 && h.name.toLowerCase() === n.toLowerCase());
+    const loose = nameLines(md, n).filter((i) => !parsed.some((h) => i >= h.line && i <= h.end));
+    const c = parsed.length + loose.length;
+    if (c > 1) fail(`${file} has ${c} "## ${n}" sections; keep one (the name may stand on a line of its own only once, code examples included)`);
   }
 }
 

@@ -54,7 +54,7 @@ test('R52-2: R51-4 sets LEAVE_FIFO in the environment the slices inherit', () =>
   assert.match(body, /last\.slices\[0\]\.ok, true/);
 });
 
-test('R52-3: an indented second Open questions heading counts; one inside fenced code does not', async () => {
+test('R52-3: an indented second Open questions heading counts; so does one in a code example (fail closed)', async () => {
   const dir = await repo();
   await cli(dir, ['new', 'greeting']);
   const rd = fs.readdirSync(path.join(dir, 'factory', 'runs')).filter((n) => /^\d/.test(n))[0];
@@ -64,9 +64,14 @@ test('R52-3: an indented second Open questions heading counts; one inside fenced
   assert.equal(indented.code, 1);
   assert.match(indented.err, /2 "## Open questions" sections/);
   write(dir, file, GRILL.replace('## Decisions', '## Notes\n```md\n## Open questions\n- an example only\n```\n\n## Decisions'));
+  // Since R60 this fails closed: a governed name on a line of its own counts even in a code example
+  // (parsing fences was the source of every hidden-section bypass). The message says how to fix it.
   const fenced = await cli(dir, ['gate']);
-  assert.doesNotMatch(fenced.err, /Open questions/, 'the fenced example is not a section');
-  assert.equal(fenced.code, 3, fenced.err); // passes, waiting for a human
+  assert.equal(fenced.code, 1);
+  assert.match(fenced.err, /code examples included/);
+  write(dir, file, GRILL.replace('## Decisions', '## Notes\n```md\nan example "## Open questions" heading\n```\n\n## Decisions'));
+  const rephrased = await cli(dir, ['gate']);
+  assert.equal(rephrased.code, 3, rephrased.err); // passes, waiting for a human
 });
 
 test('R52-4: gates 02 and 07 refuse a second governed section and keep a bullet with a pasted line separator', async () => {

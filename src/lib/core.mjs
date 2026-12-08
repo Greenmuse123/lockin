@@ -298,29 +298,32 @@ export function sectionCount(markdown, name) {
 }
 
 /**
- * A fail-closed count that needs no Markdown parser: lines whose only words are the section name (after
- * any heading, quote, list or emphasis marks). Only lines inside a plain fence (an unindented ``` or ~~~
- * opener with no backtick after it, closed by a matching line) are skipped, and only when no line starts
- * an HTML block (inside which a fence line is literal text).
+ * A fail-closed reading that needs no Markdown parser: the indexes of the lines whose only words are the
+ * section name (after any heading, quote, list, numbering or emphasis marks), wherever they are, code
+ * examples included. A governed name on a line of its own appears once; rephrase an example that shows it.
  */
 export function nameLines(markdown, name) {
   const want = name.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ +/g, '\\s+');
   const re = new RegExp(`^[\\s>#*+_\\-=.)\\d]*${want}[\\s#:*_]*$`, 'i');
+  const out = [];
+  markdown.replace(/\r\n?/g, '\n').split('\n').forEach((l, i) => { if (re.test(l)) out.push(i); });
+  return out;
+}
+
+/**
+ * Lines that would make the text above them a Setext heading: only "=" or "-" (after any quote or list
+ * marks) directly under a non-blank line. Governed documents use "## " headings; a "---" rule needs a
+ * blank line above it. Front matter at the top of the file is left alone. Returns 0-based line indexes.
+ */
+export function underlineLines(markdown) {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
-  const html = lines.some((l) => /^ {0,3}</.test(l));
-  let fence = null;
-  let n = 0;
-  for (const l of lines) {
-    if (fence) {
-      const c = l.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-      if (c && c[1][0] === fence[0] && c[1].length >= fence.length) fence = null;
-      if (!html) continue;
-    }
-    const o = l.match(/^(`{3,}|~{3,})([^\n]*)$/);
-    if (!fence && o && (o[1][0] === '~' || !o[2].includes('`'))) { fence = o[1]; if (!html) continue; }
-    if (re.test(l)) n++;
+  let i = 1;
+  if (lines[0] === '---') { while (i < lines.length && lines[i] !== '---') i++; i++; }
+  const out = [];
+  for (; i < lines.length; i++) {
+    if (lines[i - 1].trim() && /^[\s>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*[\s>]*(?:=+|-+)[ \t]*$/.test(lines[i])) out.push(i);
   }
-  return n;
+  return out;
 }
 
 export function section(markdown, name) {
