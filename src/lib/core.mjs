@@ -822,41 +822,49 @@ export function listItems(text) {
 export const PLACEHOLDER = /\b(TBD|TODO|FIXME|XXX)\b|\bOPEN:/;
 
 /**
- * A line as a reader roughly sees it, for the placeholder check: link destinations dropped ("[OPEN](d.md):"
- * shows OPEN:), code spans joined to their neighbors as written ("T`BD`" shows TBD; "`TO*DO`" keeps its
- * asterisk), and outside code every asterisk and link bracket removed ("T**BD**" shows TBD), escaping
- * backslashes removed ("OPEN\:" shows OPEN:) and underscores at word edges removed ("_OPEN_:" shows OPEN:;
- * "TODO_COUNT" stays one word).
+ * Two readings of a line for the placeholder check, which is deliberately fail-closed: whether a mark is
+ * rendered depends on delimiter pairing, so each mark that might be emphasis or link syntax is read both as
+ * nothing (joined: "T**BD**", "T`BD`", "[OPEN](d.md):" read TBD and OPEN:) and as a word boundary (split:
+ * "Status*_TODO_" reads Status TODO). A placeholder in either reading is refused; an identifier that markup
+ * could join into a placeholder (TO_`DO`) is reworded by its author. Both readings come from one inlineScan
+ * pass: link destinations are dropped, code-span and escaped characters stay literal. The marks are plain
+ * asterisks, the brackets of a recognized link, and an underscore run unless it sits
+ * between two word characters (CommonMark never opens or closes underscore emphasis inside a word, so
+ * "TODO_COUNT" stays one word). Characters are compared as whole code points.
  */
-const edgeUnderscores = (s) => {
-  // One inlineScan pass: link destinations are gone and code spans are literal. A plain underscore run is
-  // emphasis when a source neighbor is not a word character: the line's edge, punctuation, or the boundary
-  // of a code span, escape or link bracket (a backtick, backslash or bracket stood there). Plain asterisks,
-  // the brackets of a recognized link and escaping backslashes show nothing; everything else is kept.
+const markupReadings = (s) => {
   const { out, kinds } = visibleScan(s);
-  const word = (j) => j >= 0 && j < out.length && kinds[j] === 'p' && /[\p{L}\p{N}_]/u.test(out[j]);
-  let v = '';
+  const at = (j) => { // the whole character starting at, or (back = true) ending at, index j
+    if (j < 0 || j >= out.length) return null;
+    const lo = /[\uDC00-\uDFFF]/.test(out[j]) && j > 0 && /[\uD800-\uDBFF]/.test(out[j - 1]) ? j - 1 : j;
+    return { ch: String.fromCodePoint(out.codePointAt(lo)), kind: kinds[lo] };
+  };
+  const word = (c) => c !== null && c.kind === 'p' && /^[\p{L}\p{N}]$/u.test(c.ch);
+  let joined = '';
+  let split = '';
+  const mark = () => { split += ' '; };
   for (let i = 0; i < out.length; i++) {
     const k = kinds[i];
-    if (k === 'e') { v += out[i + 1]; i++; continue; } // "\:" shows ":"
-    if (k === 'l' || (k === 'p' && out[i] === '*')) continue;
+    if (k === 'e') { joined += out[i + 1]; split += out[i + 1]; i++; continue; } // "\:" shows ":"
+    if (k === 'l' || (k === 'p' && out[i] === '*')) { mark(); continue; }
     if (k === 'p' && out[i] === '_') {
       let j = i;
       while (j < out.length && kinds[j] === 'p' && out[j] === '_') j++;
-      if (!word(i - 1) || !word(j)) { i = j - 1; continue; } // emphasis: shows nothing
-      v += out.slice(i, j);
+      if (word(at(i - 1)) && word(at(j))) { joined += out.slice(i, j); split += out.slice(i, j); } // inside a word: literal
+      else mark();
       i = j - 1;
       continue;
     }
-    v += out[i];
+    joined += out[i];
+    split += out[i];
   }
-  return v;
+  return [joined, split];
 };
 
 export function placeholders(text) {
   const { code, delims, indented } = headings(String(text)); // code is literal: only the raw check applies there
   return splitLines(text)
     .map((line, i) => ({ line: i + 1, text: line, literal: code.has(i) || delims.has(i) || indented.has(i) }))
-    .filter((l) => PLACEHOLDER.test(l.text) || (!l.literal && PLACEHOLDER.test(edgeUnderscores(l.text))))
+    .filter((l) => PLACEHOLDER.test(l.text) || (!l.literal && markupReadings(l.text).some((r) => PLACEHOLDER.test(r))))
     .map(({ line, text: t }) => ({ line, text: t }));
 }

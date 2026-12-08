@@ -212,10 +212,12 @@ export function proseReason(item) {
   let at = -1;
   for (let m = re.exec(out); m; m = re.exec(out)) {
     const k = m.index;
-    if (kinds.slice(k, k + 6) === 'pppppp' && (k === 0 || out[k - 1] === ' ' || out[k - 1] === '\t')) at = k;
+    let b = k - 1;
+    while (b >= 0 && kinds[b] === 'l') b--; // a link bracket shows nothing: "[prose: why](u)" follows a space
+    if (kinds.slice(k, k + 6) === 'pppppp' && (b < 0 || out[b] === ' ' || out[b] === '\t')) at = k;
   }
   if (at < 0) return null;
-  const reason = out.slice(at + 6).trim();
+  const reason = [...out.slice(at + 6)].filter((_, j) => kinds[at + 6 + j] !== 'l').join('').trim(); // link brackets show nothing
   // Emphasis and link punctuation are not rendered: a reason that still reads as another marker once they
   // are dropped ("**prose:**", "[](/u)prose:") is ambiguous and refused.
   if (/prose\s*:/i.test(reason.replace(/[*_~[\]`\\<>]/g, ''))) return null;
