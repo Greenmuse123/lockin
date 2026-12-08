@@ -85,10 +85,18 @@ export function nativeReal(p, rel = p) {
  * component that is missing or not a folder: the kernel fails that lookup, so nothing is there to read.
  */
 export function kernelPath(p, rel = p) {
+  // A trailing `/` or `/.` asks for a folder: the lookup fails on a file, so the result must be a folder.
+  const wantsDir = /[\\/]\.?$/.test(p);
   const tail = [];
   let head = p;
   for (;;) {
-    if (fs.existsSync(head)) return tail.includes('..') ? null : path.join(nativeReal(head, rel), ...tail.reverse());
+    if (fs.existsSync(head)) {
+      // `.` or `..` after a missing component fails in the kernel (path.join would quietly drop them).
+      if (tail.includes('..') || tail.includes('.')) return null;
+      const out = path.join(nativeReal(head, rel), ...tail.reverse());
+      if (wantsDir && fs.existsSync(out) && !fs.statSync(out).isDirectory()) return null;
+      return out;
+    }
     const up = path.dirname(head);
     if (up === head) return path.join(head, ...tail.reverse());
     tail.push(path.basename(head));
@@ -99,7 +107,7 @@ export function kernelPath(p, rel = p) {
 /** True when `dir` is `ancestor` or under it, by file identity (case-distinct folders on Windows differ). */
 export function sameOrUnder(ancestor, dir) {
   if (escapesText(ancestor, dir)) return false;
-  const id = (p) => { const s = fs.statSync(p, { bigint: true }); return `${s.dev}:${s.ino}`; };
+  const id = (p) => { const s = fs.statSync(fs.realpathSync.native(p), { bigint: true }); return `${s.dev}:${s.ino}`; };
   const want = id(ancestor);
   let a = dir;
   // Text comparison may fold case (path.win32), so climb to the ancestor's depth and compare identities.
@@ -113,7 +121,9 @@ export function sameOrUnder(ancestor, dir) {
  * so the file checked is the file read.
  */
 export function insideRoot(root, rel) {
-  const posixDots = process.platform !== 'win32' && String(rel).split(/[\\/]/).includes('..');
+  // `..`, a `.` component or a trailing `/` changes what the POSIX kernel looks up: resolve those its way.
+  const parts = String(rel).split(/[\\/]/);
+  const posixDots = process.platform !== 'win32' && (parts.includes('..') || parts.slice(1).includes('.') || /[\\/]$/.test(String(rel)));
   const spelled = path.isAbsolute(rel) ? rel : `${root}/${rel}`;
   const abs = posixDots ? kernelPath(spelled, rel) : path.resolve(root, rel);
   const realRoot = nativeReal(root, rel);

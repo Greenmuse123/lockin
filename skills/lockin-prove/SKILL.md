@@ -15,7 +15,7 @@ The orchestrator runs `node factory/lockin.mjs prove` (it re-runs every slice an
 6. Write `proof.md` (criterion → how checked → what you saw) and `verdict.json`: `{"verdict":"SHIP|REWORK","proof":"<hash>","builder_model":"...","verifier_model":"...","notes":"..."}`.
 7. Stop there: emit the verdict line and write the two files. Do not run the gate: lockin records your dispatch only after you return, and the orchestrator gates then.
 
-The orchestrator, after `dispatch verifier` returns, runs `node factory/lockin.mjs gate`. On a fresh verdict it exits 3 (waiting for approval): the human reviews `proof.md` and `verdict.json` and runs `node factory/lockin.mjs approve`, then the orchestrator runs `gate` again, which advances the run to 06-ship.
+The orchestrator, after `dispatch verifier` returns, runs `node factory/lockin.mjs gate`. Exit 1 means the gate failed (a REWORK verdict, a stale proof, a missing dispatch): act on the reported failures, do not ask for approval. Exit 3 means it is waiting for approval: the human reviews `proof.md` and `verdict.json` and runs `node factory/lockin.mjs approve`, then the orchestrator runs `gate` again, which advances the run to 06-ship.
 
 ## 06-ship
 Commit everything that was proven (git-ignored build output the proof covered included, or exclude it with `fingerprintExclude` before proving). **Never commit credentials:** `.env`, `.env.local`, key files and secret folders belong in `fingerprintExclude` (in `factory/config.json`, owned by the human) before `prove`; if one shows up as "proven but not in the commit", stop. The human adds it to `fingerprintExclude`, then, in order:

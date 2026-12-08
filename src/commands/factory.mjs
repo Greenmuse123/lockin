@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, nativeReal, sameOrUnder, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
+  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
 } from '../lib/core.mjs';
 import { DEFAULT_CONFIG, LANES, assertNoDrift, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
 import { appendEvent } from '../lib/ledger.mjs';
@@ -217,17 +217,35 @@ export async function init({ flags, io }) {
 
 // ---------- context ----------
 
-/** Whether the resolved input `target` is the skipped stage folder `dir` or inside it. */
-function skippedInput(dir, target) {
-  if (fs.existsSync(dir)) {
-    let probe = target;
-    while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
-    try { return sameOrUnder(nativeReal(dir), nativeReal(probe)); } catch { return false; }
+const fileId = (p) => { try { const s = fs.statSync(fs.realpathSync.native(p), { bigint: true }); return `${s.dev}:${s.ino}`; } catch { return null; } };
+
+/**
+ * Whether path `p` is the skipped stage folder `dir` or inside it, by file identity. With `dir` present:
+ * some existing ancestor of `p` (or `p`) is that folder. With `dir` absent (a fresh clone): some existing
+ * ancestor of `p` is the folder `dir` would be in, and the rest of `p` below it starts with the missing
+ * names, compared exactly (a case-distinct folder is another folder).
+ */
+function underSkipped(dir, p) {
+  let anchor = dir;
+  const missing = [];
+  while (!fs.existsSync(anchor) && path.dirname(anchor) !== anchor) { missing.unshift(path.basename(anchor)); anchor = path.dirname(anchor); }
+  const want = fileId(anchor);
+  if (!want) return false;
+  for (let a = p; ; a = path.dirname(a)) {
+    if (fileId(a) === want) {
+      const below = path.relative(a, p).split(path.sep).filter(Boolean);
+      return missing.every((name, i) => below[i] === name);
+    }
+    if (path.dirname(a) === a) return false;
   }
-  if (fs.existsSync(target)) return false; // it exists, so it is not in a folder that does not
-  const fold = (t) => (process.platform === 'win32' ? t.toLowerCase() : t);
-  const back = path.relative(fold(dir), fold(path.resolve(target)));
-  return back === '' || (!back.startsWith('..') && !path.isAbsolute(back));
+}
+
+/**
+ * Whether an input belongs to a skipped stage: as declared (a file named under this run's folder for that
+ * stage, even if it links elsewhere) or as resolved (an alias that leads into it).
+ */
+function skippedInput(dir, declared, target) {
+  return underSkipped(dir, declared) || (target !== null && underSkipped(dir, target));
 }
 
 function collectInput(root, runDir, spec) {
@@ -269,15 +287,14 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
   if (skipped.length) parts.push({ rel: 'quick lane', text: `This is a quick-lane run (no ${skipped.join(', ')}). What it is for: "${title}". slices.json holds its acceptance criteria.` });
   const runRel = path.relative(root, run.dir).replace(/\\/g, '/');
   for (const spec of data.inputs || []) {
-    // Only this run's own artifacts of a skipped stage ({run}/02-spec/...); shared references stay. The
-    // input is resolved as collectInput reads it (insideRoot), then compared with the skipped folder by file
-    // identity, so a link to it, a `..` spelling or another case of its name (on a case-insensitive
-    // Windows folder) is the same folder, and a case-distinct folder is not. A folder that does not exist
-    // (a fresh clone) is compared as text, case folded on Windows.
+    // Only this run's own artifacts of a skipped stage ({run}/02-spec/...); shared references stay. Both the
+    // declared path and the path collectInput would read (insideRoot) are compared with the skipped folder
+    // by file identity, so a link either way, a `..` spelling or another case of its name (on a
+    // case-insensitive Windows folder) is the same folder, and a case-distinct folder is not.
     const given = String(spec).replace(/\?$/, '').replace('{run}', runRel);
     let target = null;
     try { target = insideRoot(root, given); } catch { /* collectInput reports it */ }
-    if (target !== null && skipped.some((id) => skippedInput(path.join(run.dir, id), target))) continue;
+    if (skipped.some((id) => skippedInput(path.join(run.dir, id), path.resolve(root, given), target))) continue;
     parts.push(...collectInput(root, run.dir, String(spec)));
   }
   if (sliceId) {

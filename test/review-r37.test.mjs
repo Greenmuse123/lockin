@@ -115,7 +115,8 @@ test('R37-4: a file whose name starts with two dots is inside the repo', async (
 
 test('R37-5: the verifier skill gives the gate, approve, gate sequence', () => {
   const skill = read(ROOT, 'skills/lockin-prove/SKILL.md');
-  assert.match(skill, /exits 3 \(waiting for approval\).*runs `node factory\/lockin\.mjs approve`, then the orchestrator runs `gate` again, which advances the run to 06-ship/s);
+  assert.match(skill, /Exit 3 means it is waiting for approval.*runs `node factory\/lockin\.mjs approve`, then the orchestrator runs `gate` again, which advances the run to 06-ship/s);
+  assert.match(skill, /Exit 1 means the gate failed \(a REWORK verdict.*act on the reported failures, do not ask for approval/s);
 });
 
 void APPROVE_ENV; void SLICES;

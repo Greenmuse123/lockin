@@ -181,7 +181,8 @@ export function ledgerStartProblem(events, id) {
 export function openRun(root, requested) {
   const id = resolveRunId(root, requested);
   const dir = insideRoot(root, path.join(FACTORY_DIR, 'runs', id));
-  const ledgerFile = path.join(dir, 'ledger.ndjson');
+  // A ledger linked outside the repo is refused before it is read or appended to.
+  const ledgerFile = insideRoot(root, path.join(FACTORY_DIR, 'runs', id, 'ledger.ndjson'));
   const events = assertChain(ledgerFile);
   const startProblem = ledgerStartProblem(events, id);
   if (startProblem) throw new LockinError(`run ${id}: ${startProblem}`, 'E_LEDGER', 'restore the ledger from git');
