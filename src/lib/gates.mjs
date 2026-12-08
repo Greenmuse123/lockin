@@ -49,6 +49,10 @@ export function validateSlices(slices) {
     else ids.add(s.id);
     if (typeof s.title !== 'string' || !s.title.trim()) problems.push(`${at}.title required`);
     if (!Array.isArray(s.acceptance) || s.acceptance.length === 0) problems.push(`${at} (${s.id}) needs >= 1 acceptance criterion`);
+    // Each criterion is a sentence someone can check: the quick lane has no spec, so this is its only one.
+    else s.acceptance.forEach((a, j) => {
+      if (typeof a !== 'string' || !a.trim()) problems.push(`${at} (${s.id}).acceptance[${j}] must be a nonblank sentence`);
+    });
     if (!Array.isArray(s.verify) || s.verify.length === 0) problems.push(`${at} (${s.id}) needs >= 1 verify command`);
     else s.verify.forEach((argv, j) => {
       if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== 'string')) {

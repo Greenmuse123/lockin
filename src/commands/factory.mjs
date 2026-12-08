@@ -489,13 +489,27 @@ export function runsLockinCheck(text) {
     // only on a condition: unverified, like a backslash continuation.
     // A here-document (`<<`) turns the lines after it into text, so a check line there might only be
     // printed: unverified.
-    if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*(#.*)?$|<</.test(t)) return false;
+    // Judged on the code without its comment: `test -n "$CI" && { # CI only` opens a conditional group.
+    if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*(#.*)?$|<</.test(withoutComment(t))) return false;
     // A quote left open at the end of a line continues on the next lines as text (a multi-line
     // `printf '...'` message), and an open `$(...)`, backtick or `(` runs the next lines in a subshell (a
     // captured report), where `exec` and a failure don't end the hook: a check line there is unverified.
     if (leavesLineOpen(t)) return false;
   }
   return false;
+}
+
+/** A POSIX shell line without its trailing comment (a `#` starting a word outside quotes), trimmed. */
+function withoutComment(line) {
+  let q = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '\\' && q !== "'") { i++; continue; }
+    if (q) { if (c === q) q = null; continue; }
+    if (c === "'" || c === '"') q = c;
+    else if (c === '#' && (i === 0 || /[\s;&|(]/.test(line[i - 1]))) return line.slice(0, i).trimEnd();
+  }
+  return line;
 }
 
 /**
@@ -676,7 +690,7 @@ function shellWords(cmd, powershell = false) {
     } else if (c === '#' && !has) {
       const nl = cmd.indexOf('\n', i);
       i = nl === -1 ? cmd.length : nl;
-    } else if (/[\s;&|()<>]/.test(c) || (!powershell && c === '`')) end();
+    } else if (/[\s;&|()<>]/.test(c) || (!powershell && c === '`') || (powershell && c === ',')) end(); // PowerShell: `a,b` is an array of two paths
     else { w += c; has = true; }
   }
   end();
@@ -740,7 +754,10 @@ function holdoutNamed(tool, input, shell, holdout, cwd, home) {
   // The path a word names, made absolute against `base` the way the tool would (null: relative, no base).
   const absolute = (w, base) => {
     const x = expand(w);
-    if (path.isAbsolute(x) || remotePath(x)) return x;
+    if (remotePath(x)) return x;
+    // A Windows path with a root but no drive (`\x`, `///x`) is on the tool's drive, not the hook's.
+    if (win && path.isAbsolute(x) && !/^[a-z]:/i.test(plainSpelling(x))) return base ? path.resolve(base, x) : x;
+    if (path.isAbsolute(x)) return x;
     return base ? against(x, base) : null;
   };
   const named = (w, base = cwd) => {
@@ -762,7 +779,8 @@ function holdoutNamed(tool, input, shell, holdout, cwd, home) {
     // time (two arguments never make one path). Each word is normalized on its own, so a UNC value
     // (`-LiteralPath:\\server\share`, split off above) keeps its leading pair.
     const words = shellWords(input.command, tool === 'PowerShell');
-    const res = hs.map((h) => new RegExp(`${escapeRe(h)}(?=$|[/\\s"'\`;|&()<>*?,])`));
+    // Within one argument a space is part of the name (`factory notes` is not `factory`).
+    const res = hs.map((h) => new RegExp(`${escapeRe(h)}(?=$|[/"'\`;|&()<>*?,])`));
     const spelled = (w) => res.some((re) => re.test(norm(w)));
     if (words.some((w) => spelled(w) || named(w))) return true;
   }
