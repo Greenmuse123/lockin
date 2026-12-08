@@ -106,17 +106,18 @@ function lineEndingRules(cwd, paths) {
       attrs.set(out[i], a);
     }
   }
-  const crlfAction = (v, isText) => {
+  // One parser for `text` and the legacy `crlf` attribute, as git_path_check_crlf is used for both.
+  const crlfAction = (v) => {
     if (v === 'set') return 'text';
     if (v === 'unset') return null;
     if (v === 'input') return 'text';
-    if (isText && v === 'auto') return 'auto';
+    if (v === 'auto') return 'auto';
     return undefined; // unspecified, or a value git does not know
   };
   return (p) => {
     const a = attrs.get(p) || {};
-    let action = crlfAction(a.text, true);
-    if (action === undefined) action = crlfAction(a.crlf, false);
+    let action = crlfAction(a.text);
+    if (action === undefined) action = crlfAction(a.crlf);
     if (action !== undefined) return action;
     if (a.eol === 'lf' || a.eol === 'crlf') return 'text';
     return autocrlf === 'true' || autocrlf === 'input' ? 'auto' : null;
@@ -165,23 +166,31 @@ function indexEntries(cwd) {
   return entries;
 }
 
+/** For tests: the paths whose staged line endings were asked about. */
+export const _lineEndings = { queried: [] };
+
 /**
- * Staged paths for which git keeps CRLF under automatic conversion (convert.c has_crlf_in_index): the
- * staged blob has a CRLF and is not binary by git's test. `git grep` finds the blobs with any CR; only
- * those are read, one at a time.
+ * Of these paths, the ones for which git keeps CRLF under automatic conversion (convert.c
+ * has_crlf_in_index): the staged blob has a CRLF and is not binary by git's test. git classifies the
+ * staged blobs itself (`ls-files --eol`, i/crlf or i/mixed), so no blob passes through this process, and
+ * only the paths asked about are classified.
  */
-function stagedCrlfText(cwd) {
-  let candidates;
-  try {
-    candidates = gitBuf(cwd, ['grep', '--cached', '-l', '-z', '--no-color', '-F', '-e', '\r']).toString().split('\0').filter(Boolean);
-  } catch (e) {
-    if (e.status === 1) return new Set(); // no staged blob has a CR
-    throw new LockinError(`cannot read the git index in ${cwd} (${e.message})`, 'E_FINGERPRINT');
-  }
+function stagedCrlfText(cwd, paths) {
   const out = new Set();
-  for (const p of candidates) {
-    const blob = gitBuf(cwd, ['cat-file', 'blob', `:${p}`]);
-    if (blob.includes('\r\n') && !gitSeesBinary(blob)) out.add(p);
+  _lineEndings.queried.push(...paths.slice(0, 1000));
+  for (let i = 0; i < paths.length; i += 200) {
+    const chunk = paths.slice(i, i + 200);
+    let text;
+    try {
+      text = git(cwd, ['ls-files', '--eol', '-z', '--', ...chunk.map((p) => `:(literal)${p}`)]);
+    } catch (e) {
+      throw new LockinError(`cannot read the git index in ${cwd} (${e.message})`, 'E_FINGERPRINT');
+    }
+    for (const rec of text.split('\0').filter(Boolean)) {
+      const tab = rec.indexOf('\t');
+      const info = rec.slice(0, tab).trim().split(/\s+/)[0]; // "i/crlf"
+      if (info === 'i/crlf' || info === 'i/mixed') out.add(rec.slice(tab + 1));
+    }
   }
   return out;
 }
@@ -235,7 +244,7 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
     const format = gitIds ? formatOf(repo) : null;
     const index = isRepo(cwd) && !_fs.modes ? indexEntries(cwd) : null;
     const rule = format ? lineEndingRules(cwd, mine.map((e) => under(repo, e.path))) : () => null;
-    const keepsCrlf = format && mine.some((e) => rule(under(repo, e.path)) === 'auto') ? stagedCrlfText(cwd) : new Set();
+    const autoLf = []; // entries given an LF id under automatic detection, pending the index check
     for (const e of mine) {
       const abs = files.get(e);
       // Every hash of this file comes from this one buffer, which is dropped before the next file.
@@ -249,9 +258,14 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
       // never without a rule or for -text; under automatic detection only if git would not call them
       // binary (a lone CR, a NUL, ...) and the staged blob does not already keep CRLF.
       const r = rule(under(repo, e.path));
-      if (r && bytes.includes('\r\n') && (r === 'text' || (!keepsCrlf.has(under(repo, e.path)) && !gitSeesBinary(bytes)))) {
+      if (r && bytes.includes('\r\n') && (r === 'text' || !gitSeesBinary(bytes))) {
         e.gitIdLf = blobIdLf(bytes, format);
+        if (r === 'auto') autoLf.push(e);
       }
+    }
+    if (autoLf.length) {
+      const keepsCrlf = stagedCrlfText(cwd, autoLf.map((e) => under(repo, e.path)));
+      for (const e of autoLf) if (keepsCrlf.has(under(repo, e.path))) delete e.gitIdLf;
     }
   }
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

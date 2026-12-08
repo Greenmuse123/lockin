@@ -9,7 +9,7 @@ import {
 } from '../lib/gates.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
 import { checkFiles } from '../lib/checks.mjs';
-import { committedHoldout, holdoutHashNow, holdoutMessage, loadHoldout, scenarioArgv } from '../lib/holdout.mjs';
+import { HOLDOUT_FORMAT, committedHoldout, holdoutHashNow, holdoutMessage, loadHoldout, scenarioArgv } from '../lib/holdout.mjs';
 
 const CLI = 'node factory/lockin.mjs';
 
@@ -162,7 +162,7 @@ export async function gate({ flags, io }) {
   }
   const extra = {};
   if (result.info.slicesHash) extra.slicesHash = result.info.slicesHash;
-  if (result.info.holdoutHash) Object.assign(extra, { holdoutHash: result.info.holdoutHash, holdoutCount: result.info.holdoutCount });
+  if (result.info.holdoutHash) Object.assign(extra, { holdoutHash: result.info.holdoutHash, holdoutCount: result.info.holdoutCount, holdoutFormat: result.info.holdoutFormat });
   if (result.info.shipped) Object.assign(extra, { shipped: result.info.shipped, shipVerified: result.info.shipVerified });
   run.log({ type: 'gate_pass', stage: stage.id, artifactHash: artifactHash(run, stage), hashFormat: HASH_FORMAT, ...extra });
   if (result.info.shipped) io.out(`shipped: ${result.info.shipped} (${result.info.shipVerified ? 'commit verified against the proof' : 'pull request URL, NOT verified offline'})`);
@@ -257,12 +257,16 @@ export async function prove({ flags, io }) {
     if (h.error) {
       ok = false;
       io.err(`hidden scenarios: ${holdoutMessage(h, io.isTTY)}`);
+    } else if (hidden.format !== HOLDOUT_FORMAT) {
+      ok = false;
+      io.err('hidden scenarios: this run committed to them before exact-byte hashing; rewind 03-slice to commit to them again');
     } else if (h.hash !== hidden.hash) {
       ok = false;
       io.err('hidden scenarios changed after the 03-slice gate committed to them; restore them, or rewind 03-slice to commit to the new set');
     } else {
       // Only counts are printed or logged: scenario names, commands and output would hint at what they test.
       let failed = 0;
+      let intact = true;
       for (const sc of h.scenarios) {
         try {
           const r = await runSliceVerify(root, cfg, { verify: sc.verify.map((argv) => scenarioArgv(argv, h.dir)) });
@@ -270,16 +274,19 @@ export async function prove({ flags, io }) {
         } catch {
           failed++; // could not even start (a missing program): a failure, and its message would name paths
         }
+        // A scenario could rewrite a later one's fixture: before the next runs, the folder must still be
+        // what 03-slice committed to. (A change undone within one scenario's own commands isn't seen.)
+        const now = holdoutHashNow(h.dir);
+        if (now.error || now.hash !== hidden.hash) { intact = false; break; }
       }
-      // A scenario could rewrite another's fixture: the folder must still be what 03-slice committed to.
-      const after = holdoutHashNow(h.dir);
-      if (after.error || after.hash !== hidden.hash) {
+      if (!intact) {
         ok = false;
         io.err('hidden scenarios: the holdout folder changed while its scenarios ran; this proof does not count');
+      } else {
+        if (failed) ok = false;
+        io.out(`hidden scenarios: ${h.scenarios.length - failed}/${h.scenarios.length} pass${failed ? ' (the human runs them from LOCKIN_HOLDOUT to see which, and turns that into REWORK feedback)' : ''}`);
+        holdout = { hash: h.hash, passed: h.scenarios.length - failed, failed };
       }
-      if (failed) ok = false;
-      io.out(`hidden scenarios: ${h.scenarios.length - failed}/${h.scenarios.length} pass${failed ? ' (the human runs them from LOCKIN_HOLDOUT to see which, and turns that into REWORK feedback)' : ''}`);
-      holdout = { hash: after.error || after.hash !== hidden.hash ? null : h.hash, passed: h.scenarios.length - failed, failed };
     }
   }
   const fp = treeFingerprint(root, cfg.fingerprintExclude, { gitIds });

@@ -11,7 +11,7 @@ import { appendEvent } from '../lib/ledger.mjs';
 import { runAllChecks, stubSource } from '../lib/checks.mjs';
 import { lockedSlices } from '../lib/gates.mjs';
 import { resolveCommand, runArgv } from '../lib/exec.mjs';
-import { holdoutDir } from '../lib/holdout.mjs';
+import { holdoutDir, withoutLockinVars } from '../lib/holdout.mjs';
 
 export const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MARK_START = '<!-- lockin:start -->';
@@ -245,7 +245,10 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
   if (skipped.length) parts.push({ rel: 'quick lane', text: `This is a quick-lane run (no ${skipped.join(', ')}). What it is for: "${run.meta.title}". slices.json holds its acceptance criteria.` });
   for (const spec of data.inputs || []) {
     // Only this run's own artifacts of a skipped stage ({run}/02-spec/...); shared references stay.
-    if (skipped.some((id) => String(spec).startsWith(`{run}/${id}/`))) continue;
+    // Compared after expansion and normalization, so `./{run}/02-spec/spec.md` is the same input.
+    const runRel = path.relative(root, run.dir).replace(/\\/g, '/');
+    const expanded = path.posix.normalize(String(spec).replace(/\?$/, '').replace('{run}', runRel).replace(/\\/g, '/'));
+    if (skipped.some((id) => expanded.startsWith(`${runRel}/${id}/`))) continue;
     parts.push(...collectInput(root, run.dir, String(spec)));
   }
   if (sliceId) {
@@ -365,7 +368,7 @@ export async function doctor({ flags, io }) {
         const t0 = Date.now();
         let r;
         try {
-          r = await runArgv([a.cmd, ...a.args], { cwd: root, input: 'Reply with exactly LOCKIN_SMOKE_OK and nothing else.\n', timeoutSec: 240, env: io.env });
+          r = await runArgv([a.cmd, ...a.args], { cwd: root, input: 'Reply with exactly LOCKIN_SMOKE_OK and nothing else.\n', timeoutSec: 240, env: withoutLockinVars(io.env) });
         } catch (e) {
           add('fail', `smoke ${name}: ${e.message}`, e.fix);
           continue;
@@ -424,11 +427,21 @@ export function runsLockinCheck(text) {
       // Follow errexit through every `set` line (`set -e`, `set +e`, `set -o errexit`, `set +o errexit`).
       // A `set` line with anything but plain options can't be read reliably: unverified.
       const tok = t.split(/\s+/).slice(1);
-      if (tok.some((x) => !/^([-+][a-zA-Z]+|[a-z]+|--)$/.test(x))) return false;
+      // Options only: `--` or any operand (`set -- -e` sets positional arguments, not errexit) is a form
+      // whose effect isn't read here, so the hook is unverified.
+      if (tok.some((x) => !/^([-+][a-zA-Z]+|[a-z]+)$/.test(x))) return false;
       for (let k = 0; k < tok.length; k++) {
         const x = tok[k];
-        if ((x === '-o' || x === '+o') && tok[k + 1]) { if (tok[k + 1] === 'errexit') setE = x === '-o'; k++; } else if (/^-[a-zA-Z]*e/.test(x)) setE = true;
-        else if (/^\+[a-zA-Z]*e/.test(x)) setE = false;
+        if (!/^[-+]/.test(x)) return false; // an operand that is not an -o/+o option name
+        const on = x[0] === '-';
+        if (x.slice(1).includes('e')) setE = on;
+        if (x.endsWith('o')) {
+          // `-o name` (also at the end of a cluster like -euo): the next word names the option.
+          const name = tok[k + 1];
+          if (!name || /^[-+]/.test(name)) return false;
+          if (name === 'errexit') setE = on;
+          k++;
+        }
       }
       continue;
     }

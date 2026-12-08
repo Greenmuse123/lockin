@@ -7,7 +7,7 @@ import { builderDispatches, bundleHash, lastBuilderDispatch, normalizeModel, rec
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
 import { checkFiles, loadCheck, runAllChecks, selfTest } from './checks.mjs';
-import { committedHoldout, holdoutMessage, loadHoldout, withoutLockinVars } from './holdout.mjs';
+import { HOLDOUT_FORMAT, committedHoldout, holdoutMessage, loadHoldout, withoutLockinVars } from './holdout.mjs';
 
 // ---------- shared helpers ----------
 
@@ -212,6 +212,7 @@ const VALIDATORS = {
       if (h.error) return fail(holdoutMessage(h, ctx.isTTY));
       info.holdoutHash = h.hash;
       info.holdoutCount = h.scenarios.length;
+      info.holdoutFormat = HOLDOUT_FORMAT;
     }
     info.commands = loaded.slices.flatMap((s) => s.verify.map((argv) => `${s.id}: ${argv.join(' ')}`));
   },
@@ -242,6 +243,7 @@ const VALIDATORS = {
     if (!proof.ok) fail('latest proof failed; fix and re-run lockin prove');
     const hidden = committedHoldout(run);
     if (!hidden && cfg.holdout) fail('config "holdout" is on, but this run committed no hidden scenarios at 03-slice; rewind 03-slice so the gate commits to them, then build and prove again');
+    if (hidden && hidden.format !== HOLDOUT_FORMAT) fail('the hidden-scenario commitment of this run predates exact-byte hashing; rewind 03-slice to commit to them again, then prove again');
     if (hidden && (!proof.holdout || proof.holdout.hash !== hidden.hash)) fail('the latest proof did not run the hidden scenarios committed at 03-slice (set LOCKIN_HOLDOUT to their folder and prove again)');
     const now = treeFingerprint(root, cfg.fingerprintExclude);
     if (now.hash !== proof.fingerprint) fail('the working tree changed after the latest proof; re-run lockin prove');
@@ -360,19 +362,23 @@ export async function validateStage(root, cfg, run, { env = process.env, isTTY =
   const ctx = { root, cfg, run, env, isTTY, info, failures, fail: (m) => failures.push(m) };
   // Evidence must be real files in real folders: a symlink (to the file, or to its stage folder) would be
   // read through its target here but stored as a path name in git. Nothing else is judged until fixed.
-  for (const name of run.stage.artifacts) {
-    // Every folder from the repo root down (factory, factory/runs, the run, the stage), then the file.
-    const leaf = artifactPath(run, run.stage.id, name);
-    const parts = path.relative(root, leaf).split(path.sep);
-    const chain = parts.map((_, i) => path.join(root, ...parts.slice(0, i + 1)));
-    for (const p of chain) {
-      let st = null;
-      try { st = fs.lstatSync(p); } catch { /* missing: the validator says so */ }
-      if (st && st.isSymbolicLink()) {
-        failures.push(`${path.relative(root, p).replace(/\\/g, '/')} is a symlink; run evidence must be regular files in real folders (copy the content in)`);
-        break;
-      }
-      if (st && p.endsWith(name) && !st.isFile()) failures.push(`${run.stage.id}/${name} must be a regular file`);
+  // Every folder from the repo root down (factory, factory/runs, the run, the stage), for every stage,
+  // even one with no artifacts (04-build); then each artifact file.
+  const lstat = (p) => { try { return fs.lstatSync(p); } catch { return null; } };
+  const linked = (p) => failures.push(`${path.relative(root, p).split(path.sep).join('/')} is a symlink; run evidence must be regular files in real folders (copy the content in)`);
+  const parts = path.relative(root, path.join(run.dir, run.stage.id)).split(path.sep);
+  let chainOk = true;
+  for (let i = 0; i < parts.length && chainOk; i++) {
+    const p = path.join(root, ...parts.slice(0, i + 1));
+    const st = lstat(p);
+    if (st && st.isSymbolicLink()) { linked(p); chainOk = false; }
+  }
+  if (chainOk) {
+    for (const name of run.stage.artifacts) {
+      const leaf = artifactPath(run, run.stage.id, name);
+      const st = lstat(leaf);
+      if (st && st.isSymbolicLink()) linked(leaf);
+      else if (st && !st.isFile()) failures.push(`${run.stage.id}/${name} must be a regular file`);
     }
   }
   if (failures.length) return { ok: false, failures: [...new Set(failures)], info };

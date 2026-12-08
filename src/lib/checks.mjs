@@ -13,7 +13,8 @@ export const STUB_MARKER = 'LOCKIN_STUB';
  * `check --staged` reads at most `batchBytes` of blobs from git per call (a larger blob is streamed to
  * disk instead); `reads` records each call's byte count (0 for a streamed blob), for tests.
  */
-export const _staged = { batchBytes: 64 * 1024 * 1024, reads: [], fetched: [] };
+// For tests: the batch bound, and (when `record` is set) each read's size and the paths fetched.
+export const _staged = { batchBytes: 64 * 1024 * 1024, record: false, reads: [], fetched: [] };
 const LISTING_MAX = 1024 * 1024 * 1024; // git's path listings, not file contents
 
 /** Run files the staged checks read: factory/runs/CURRENT and, per run, its ledger, run.json, stage artifacts and proof manifests. */
@@ -167,7 +168,6 @@ export function stagedCheck() {
         if (m) fs.mkdirSync(path.join(snap, 'factory', 'runs', m[1]), { recursive: true });
       }
       staged = staged.filter((s) => s.mode !== '120000' && isEvidence(s.path));
-      _staged.fetched.push(...staged.map((s) => s.path));
       try {
         // Sizes first (small output), then the blobs in batches of bounded size, so accumulated
         // evidence never outgrows one read.
@@ -181,7 +181,7 @@ export function stagedCheck() {
             fs.mkdirSync(path.dirname(dest), { recursive: true });
             const fd = fs.openSync(dest, 'w');
             try {
-              _staged.reads.push(0);
+              if (_staged.record) { _staged.reads.push(0); _staged.fetched.push(staged[i].path); }
               execFileSync('git', ['cat-file', 'blob', staged[i].id], { cwd: root, stdio: ['ignore', fd, 'ignore'] });
             } finally {
               fs.closeSync(fd);
@@ -196,7 +196,7 @@ export function stagedCheck() {
             bytes += sizes[i];
             i++;
           }
-          _staged.reads.push(bytes);
+          if (_staged.record) { _staged.reads.push(bytes); for (const s of batch) _staged.fetched.push(s.path); }
           const blobs = execFileSync('git', ['cat-file', '--batch'], {
             cwd: root, input: `${batch.map((s) => s.id).join('\n')}\n`, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: bytes + 128 * batch.length + 1024 * 1024,
           });

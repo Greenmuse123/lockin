@@ -12,6 +12,8 @@ import { sha256 } from './core.mjs';
 
 export const HOLDOUT_ENV = 'LOCKIN_HOLDOUT';
 export const HOLDOUT_FILE = 'scenarios.json';
+/** How the commitment is computed: 2 = exact bytes, links refused. Older commitments must be redone. */
+export const HOLDOUT_FORMAT = 2;
 
 /** True for lockin's own variables, in any letter case (Windows environment names ignore case). */
 export const isLockinVar = (name) => /^lockin_/i.test(name);
@@ -58,7 +60,8 @@ export function loadHoldout(root, env) {
   if (!realDir) return { error: `the ${HOLDOUT_ENV} folder does not exist`, detail: dir };
   // Canonical paths: a link or junction can't smuggle the folder into the repo, nor the repo into it.
   const realRoot = real(root) || path.resolve(root);
-  if (within(realRoot, realDir)) return { error: `${HOLDOUT_ENV} is inside the repository, where the builder can read it; keep hidden scenarios outside the repo`, detail: realDir };
+  // Both the path as configured (a link inside the repo pointing out) and where it really leads.
+  if (within(path.resolve(root), dir) || within(realRoot, dir) || within(realRoot, realDir)) return { error: `${HOLDOUT_ENV} is inside the repository, where the builder can read it; keep hidden scenarios outside the repo`, detail: realDir };
   if (within(realDir, realRoot)) return { error: `${HOLDOUT_ENV} contains the repository; point it at a folder of its own`, detail: realDir };
   const hashed = folderHash(realDir);
   if (hashed.error) return hashed;
@@ -132,7 +135,7 @@ export function holdoutMessage(h, isTTY) {
 /** The holdout commitment of the 03-slice pass in effect, or null when the run has none. */
 export function committedHoldout(run) {
   const pass = run.evidence('03-slice').filter((e) => e.type === 'gate_pass' && e.stage === '03-slice').pop();
-  return pass && pass.holdoutHash ? { hash: pass.holdoutHash, count: pass.holdoutCount } : null;
+  return pass && pass.holdoutHash ? { hash: pass.holdoutHash, count: pass.holdoutCount, format: pass.holdoutFormat || 1 } : null;
 }
 
 /** Commands run from the repo root; a scenario may name files in its own folder as {holdout}/name. */

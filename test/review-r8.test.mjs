@@ -129,6 +129,7 @@ test('R8-3: inside means inside, by whole path components of canonical paths', (
   // A junction on Windows (no privileges needed), a directory link elsewhere.
   fs.symlinkSync(path.join(root, 'tests'), path.join(outside, 'via-link'), 'junction');
   assert.match(loadHoldout(root, { LOCKIN_HOLDOUT: path.join(outside, 'via-link') }).error, /inside the repository/);
+  fs.mkdirSync(path.join(outside, 'repo'));
   assert.match(loadHoldout(path.join(outside, 'repo'), { LOCKIN_HOLDOUT: outside }).error, /contains the repository/);
   // A sibling whose name merely starts with the repo's name is outside.
   const sib = `${root}-scenarios`;
@@ -241,6 +242,7 @@ test('R8-10: a run staged only through a transcript is still checked, and transc
   for (let i = 0; i < 8000; i++) write(dir, `${rd}/01-grill/dispatch-${String(i).padStart(4, '0')}-${pad}.log`, 't\n');
   execFileSync('git', ['add', '--', `${rd}/01-grill`], { cwd: dir, stdio: 'ignore' }); // the ledger and run.json are NOT staged
   _staged.fetched.length = 0;
+  _staged.record = true;
   const r = stagedCheck().run(dir);
   assert.equal(r.ok, false, 'a fresh checkout of this commit would hold a run with no ledger');
   assert.match(r.message, /001-one/);
@@ -251,6 +253,7 @@ test('R8-10: a run staged only through a transcript is still checked, and transc
   assert.equal(ok.ok, true, ok.message);
   assert.ok(_staged.fetched.some((p) => p.endsWith('/ledger.ndjson')), 'the ledger was fetched');
   assert.ok(_staged.fetched.every((p) => !p.endsWith('.log')));
+  _staged.record = false;
 });
 
 test('R8-11: lockin variables are removed in any letter case, from verify commands and dispatch', async () => {

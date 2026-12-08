@@ -92,17 +92,21 @@ test('R7-5: check --staged reads evidence in bounded batches, streams big blobs,
   const saved = _staged.batchBytes;
   _staged.batchBytes = 300;
   _staged.reads.length = 0;
+  _staged.fetched.length = 0;
+  _staged.record = true;
   try {
     const r = stagedCheck().run(dir);
     assert.equal(r.ok, true, r.message);
   } finally {
     _staged.batchBytes = saved;
+    _staged.record = false;
   }
   assert.ok(_staged.reads.length > 1, 'more than one read');
   assert.ok(_staged.reads.every((n) => n <= 300), `every batch within the bound: ${_staged.reads}`);
   assert.ok(_staged.reads.includes(0), 'a blob over the bound (the proof manifest) was streamed to disk');
   const total = _staged.reads.reduce((a, b) => a + b, 0);
   assert.ok(total < 200_000, 'the transcript was never read');
+  assert.ok(_staged.fetched.length && _staged.fetched.every((p) => !p.endsWith('.log')), 'no transcript fetched, batched or streamed');
 });
 
 test('R7-7: a blank CURRENT fails, staged and in CI', async () => {
