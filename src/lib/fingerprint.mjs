@@ -31,13 +31,29 @@ export function isExcluded(rel, exclude, isDir) {
   return false;
 }
 
+const utf8Name = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * A folder's entries, names read as bytes. A name that is not valid UTF-8 would decode to the same string
+ * as another name (and the file opened would be that other one), so it stops the proof instead.
+ */
 function readDir(abs) {
+  let ents;
   try {
-    return fs.readdirSync(abs, { withFileTypes: true });
+    ents = fs.readdirSync(abs, { withFileTypes: true, encoding: 'buffer' });
   } catch (e) {
     // A subtree we cannot read must not silently vanish from the proof.
     throw new LockinError(`cannot read ${abs} while fingerprinting (${e.code || e.message}); the proof would be incomplete`, 'E_FINGERPRINT');
   }
+  return ents.map((d) => {
+    let name;
+    try {
+      name = utf8Name.decode(d.name);
+    } catch {
+      throw new LockinError(`a file name in ${abs} is not valid UTF-8 (bytes ${d.name.toString('hex')}); rename it so the proof can name it`, 'E_FINGERPRINT');
+    }
+    return { name, isDirectory: () => d.isDirectory(), isSymbolicLink: () => d.isSymbolicLink(), isFile: () => d.isFile() };
+  });
 }
 
 function gitBuf(cwd, args) {
@@ -274,7 +290,13 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
     const info = eolInfo(cwd, withCrlf.map(([e]) => under(repo, e.path)));
     const autocrlf = autocrlfOf(cwd);
     const safecrlf = boolConfig(cwd, 'core.safecrlf'); // `warn` and unset only warn; true refuses
-    const coreEol = (() => { try { return git(cwd, ['config', 'core.eol']).trim().toLowerCase(); } catch { return ''; } })();
+    // core.eol unset or `native` means the platform's own ending (convert.c text_eol_is_crlf; git for
+    // Windows is built with CRLF as native).
+    const coreEol = (() => {
+      let v = '';
+      try { v = git(cwd, ['config', 'core.eol']).trim().toLowerCase(); } catch { /* unset */ }
+      return v === 'crlf' || v === 'lf' ? v : v === '' || v === 'native' ? (process.platform === 'win32' ? 'crlf' : 'lf') : null;
+    })();
     for (const [e, binary, loneLf] of withCrlf) {
       const i = info.get(under(repo, e.path));
       // A path git did not report on is not converted: no LF id rather than a guess.
@@ -285,7 +307,7 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
         // check_global_conv_flags_eol). Checking out LF loses every CRLF; checking out CRLF turns every
         // lone LF into CRLF. Where the checkout line ending can't be settled here, assume the refusal.
         const out = i.eol || (i.attr === undefined ? (autocrlf === true ? 'crlf' : 'lf')
-          : autocrlf === true ? 'crlf' : autocrlf === 'input' ? 'lf' : coreEol === 'crlf' || coreEol === 'lf' ? coreEol : null);
+          : autocrlf === true ? 'crlf' : autocrlf === 'input' ? 'lf' : coreEol);
         if (out !== 'crlf' || loneLf) delete e.gitIdLf;
       }
     }
@@ -316,7 +338,7 @@ export function treeFingerprint(root, exclude = DEFAULT_EXCLUDE, opts = {}) {
  */
 function lsTree(cwd, commit) {
   const tree = new Map();
-  const strict = new TextDecoder('utf-8', { fatal: true });
+  const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }); // ignoreBOM: keep a leading U+FEFF
   let undecodable = 0;
   const buf = gitBuf(cwd, ['ls-tree', '-r', '-z', '--full-tree', commit]);
   for (let at = 0; at < buf.length;) {

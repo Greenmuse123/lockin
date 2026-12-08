@@ -113,7 +113,7 @@ export async function status({ flags, io }) {
   }
   const proof = run.evidence('05-prove').filter((e) => e.type === 'proof').pop();
   if (flags.json) {
-    io.out(JSON.stringify({ run: run.id, title: run.meta.title, lane: run.lane, stage: run.stageId, next: nextText || null, proof: proof ? proof.hash : null, ...summarize(run.events) }, null, 2));
+    io.out(JSON.stringify({ run: run.id, title: run.meta.title, lane: run.lane, stage: run.stageId, next: nextText || null, drift: run.drift, proof: proof ? proof.hash : null, ...summarize(run.events) }, null, 2));
     return 0;
   }
   io.out(`run ${run.id}: "${run.meta.title}"`);

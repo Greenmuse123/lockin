@@ -422,15 +422,16 @@ export function runsLockinCheck(text) {
   // exit 1`, or a bare line when `set -e` is on or it is the hook's last command.
   const lines = String(text).split(/\r?\n/);
   let setE = false;
-  // The interpreter line counts too: `#!/bin/sh -n` only checks syntax. A known shell with plain options
-  // is read (`-e` turns errexit on); anything else is unverified.
+  // The interpreter line counts too: `#!/bin/sh -n` only checks syntax and `-s` reads commands from stdin
+  // instead of the file. Only options known to still run the script are read (`-e` turns errexit on):
+  // e, u, x, v, f, a, C. Anything else is unverified.
   if (lines[0].startsWith('#!')) {
     const words = lines[0].slice(2).trim().split(/\s+/);
     let k = 0;
     if (/(^|\/)env$/.test(words[0])) k = 1;
     if (!/(^|\/)(sh|bash|dash|ksh|zsh)$/.test(words[k] || '')) return false;
     for (const opt of words.slice(k + 1)) {
-      if (!/^-[a-zA-Z]+$/.test(opt) || opt.includes('n') || opt.includes('o')) return false;
+      if (!/^-[euxvfaC]+$/.test(opt)) return false;
       if (opt.includes('e')) setE = true;
     }
   }

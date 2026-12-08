@@ -43,6 +43,35 @@ const real = (p) => {
   }
 };
 
+/**
+ * The path as written, then the path after each link on it is replaced by its target, one component at
+ * a time from the root, the rest of the path carried along: /s/qa/suite, /repo/hidden/suite, /vault/suite.
+ */
+export function spellings(start) {
+  const out = [start];
+  let cur = path.resolve(start);
+  for (let n = 0; n < 40; n++) {
+    const { root } = path.parse(cur);
+    const parts = cur.slice(root.length).split(path.sep).filter(Boolean);
+    let prefix = root;
+    let next = null;
+    for (let k = 0; k < parts.length && !next; k++) {
+      prefix = path.join(prefix, parts[k]);
+      let st;
+      try { st = fs.lstatSync(prefix); } catch { return out; }
+      if (st.isSymbolicLink()) {
+        // Windows reports a junction's target in its long form (\\?\C:\...).
+        const target = path.resolve(path.dirname(prefix), fs.readlinkSync(prefix).replace(/^\\\\\?\\/, ''));
+        next = path.join(target, ...parts.slice(k + 1));
+      }
+    }
+    if (!next) return out;
+    out.push(next);
+    cur = next;
+  }
+  return out;
+}
+
 /** Whether `child` is `parent` or under it, comparing whole path components of canonical paths. */
 export function within(parent, child) {
   const rel = path.relative(parent, child);
@@ -71,17 +100,9 @@ export function loadHoldout(root, env) {
       if (path.dirname(p) === p) return false;
     }
   };
-  // And every hop of a chain of links (a shortcut to a link inside the checkout that leads outside):
-  // each place the path passes through must be outside the repo.
-  const hops = [];
-  for (let p = dir, n = 0; n < 40; n++) {
-    hops.push(p);
-    let st;
-    try { st = fs.lstatSync(p); } catch { break; }
-    if (!st.isSymbolicLink()) break;
-    // Windows reports a junction's target in its long form (\\?\C:\...).
-    p = path.resolve(path.dirname(p), fs.readlinkSync(p).replace(/^\\\\\?\\/, ''));
-  }
+  // And every spelling the path takes while links are resolved (a shortcut to a link inside the checkout
+  // that leads outside, with or without folders below it): each must be outside the repo.
+  const hops = spellings(dir);
   if (within(realRoot, realDir) || hops.some((h) => intoRepo(h) || viaRepo(h))) return { error: `${HOLDOUT_ENV} is inside the repository, where the builder can read it; keep hidden scenarios outside the repo`, detail: realDir };
   if (within(realDir, realRoot)) return { error: `${HOLDOUT_ENV} contains the repository; point it at a folder of its own`, detail: realDir };
   const hashed = folderHash(realDir);
@@ -131,9 +152,15 @@ export function holdoutHashNow(dir) {
 function folderHash(dir) {
   const parts = [];
   let bad = null;
+  const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const walk = (rel) => {
-    for (const ent of fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      const r = rel ? `${rel}/${ent.name}` : ent.name;
+    const named = [];
+    for (const ent of fs.readdirSync(path.join(dir, rel), { withFileTypes: true, encoding: 'buffer' })) {
+      // A name that is not UTF-8 would be read as another name: refuse it rather than hash the wrong file.
+      try { named.push([strict.decode(ent.name), ent]); } catch { if (!bad) bad = `${rel}/${ent.name.toString('hex')}`; }
+    }
+    for (const [name, ent] of named.sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+      const r = rel ? `${rel}/${name}` : name;
       if (ent.isDirectory()) walk(r);
       else if (ent.isFile()) parts.push(`${r}\0${sha256(fs.readFileSync(path.join(dir, r)))}`);
       else if (!bad) bad = r;
@@ -144,7 +171,7 @@ function folderHash(dir) {
   } catch (e) {
     return { error: `the ${HOLDOUT_ENV} folder can't be read`, detail: e.message };
   }
-  if (bad) return { error: `the ${HOLDOUT_ENV} folder holds a link or special file; copy the real content in, so the commitment covers it`, detail: bad };
+  if (bad) return { error: `the ${HOLDOUT_ENV} folder holds a link, a special file or a name that is not UTF-8; copy the real content in under plain names, so the commitment covers it`, detail: bad };
   return { hash: sha256(parts.join('\n')) };
 }
 
