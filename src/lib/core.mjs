@@ -474,7 +474,7 @@ export function hasOpenTag(text) {
  * complete inline tag, raw), open (a link opened by an eligible "[" that does not close on the line),
  * openTag (a tag that does not close on the line) and openCode (a backtick run with no closing run on the
  * line: a code span that may cross lines). Also kinds (one letter per character of out: "p" plain text, "c"
- * code-span content, "a" autolink address, "e" an escape) and skel (the raw line with each escape, tag and
+ * code-span content, "a" autolink address, "e" an escape, "l" the brackets of a recognized link) and skel (the raw line with each escape, tag and
  * complete code span replaced by a space and each autolink by U+0001, so link syntax can be judged on the
  * same token boundaries a renderer uses).
  */
@@ -491,6 +491,8 @@ export function inlineScan(s) {
   let openTag = false;
   let openCode = false;
   let brackets = 0; // unescaped "[" openers that a "](" may close
+  const openers = []; // their positions in out
+  const linkMarks = new Set(); // positions in out of the brackets of a recognized link
   let i = 0;
   const text = (t) => { out += t; plain += t; kinds += 'p'.repeat(t.length); };
   while (i < s.length) {
@@ -518,22 +520,25 @@ export function inlineScan(s) {
       i = close + (j - i);
       continue;
     }
-    if (s[i] === '[') brackets++;
+    if (s[i] === '[') { brackets++; openers.push(out.length); }
     if (s[i] === ']') {
       if (s[i + 1] === '(' && brackets > 0) {
         brackets--;
+        const opener = openers.pop();
         const end = linkEnd(s, i + 2);
         if (end < 0) { open = true; text(']('); skel += ']('; i += 2; continue; } // not a link: "](" is text
+        linkMarks.add(opener).add(out.length);
         text(']');
         skel += s.slice(i, end);
         i = end;
         continue;
       }
-      if (brackets > 0) brackets--;
+      if (brackets > 0) { brackets--; openers.pop(); }
     }
     skel += s[i];
     text(s[i++]);
   }
+  if (linkMarks.size) kinds = [...kinds].map((k, j) => (linkMarks.has(j) ? 'l' : k)).join('');
   return { out, plain, kinds, skel, tags, open: open || brackets > 0, openTag, openCode };
 }
 
@@ -824,23 +829,34 @@ export const PLACEHOLDER = /\b(TBD|TODO|FIXME|XXX)\b|\bOPEN:/;
  * "TODO_COUNT" stays one word).
  */
 const edgeUnderscores = (s) => {
-  // One inlineScan pass: link destinations are gone and code spans are literal. Outside code, asterisks,
-  // link brackets and escaping backslashes show nothing, and underscores at word edges are emphasis.
+  // One inlineScan pass: link destinations are gone and code spans are literal. A plain underscore run is
+  // emphasis when a source neighbor is not a word character: the line's edge, punctuation, or the boundary
+  // of a code span, escape or link bracket (a backtick, backslash or bracket stood there). Plain asterisks,
+  // the brackets of a recognized link and escaping backslashes show nothing; everything else is kept.
   const { out, kinds } = visibleScan(s);
-  const LIT = { _: '\u0002', '*': '\u0003', '[': '\u0004', ']': '\u0005' }; // code and escaped characters stay literal
+  const word = (j) => j >= 0 && j < out.length && kinds[j] === 'p' && /[\p{L}\p{N}_]/u.test(out[j]);
   let v = '';
   for (let i = 0; i < out.length; i++) {
     const k = kinds[i];
-    if (k === 'e') { v += LIT[out[i + 1]] || out[i + 1]; i++; continue; } // "\:" shows ":"
-    v += k === 'p' ? out[i] : LIT[out[i]] || out[i];
+    if (k === 'e') { v += out[i + 1]; i++; continue; } // "\:" shows ":"
+    if (k === 'l' || (k === 'p' && out[i] === '*')) continue;
+    if (k === 'p' && out[i] === '_') {
+      let j = i;
+      while (j < out.length && kinds[j] === 'p' && out[j] === '_') j++;
+      if (!word(i - 1) || !word(j)) { i = j - 1; continue; } // emphasis: shows nothing
+      v += out.slice(i, j);
+      i = j - 1;
+      continue;
+    }
+    v += out[i];
   }
-  // Underscores at word edges first ("T*_BD_*" is emphasis inside emphasis), then the marks themselves.
-  return v.replace(/(^|[^\p{L}\p{N}_\u0002])_+/gu, '$1').replace(/_+(?=[^\p{L}\p{N}_\u0002]|$)/gu, '').replace(/[*[\]]/g, '')
-    .replace(/[\u0002-\u0005]/g, (c) => Object.keys(LIT).find((key) => LIT[key] === c));
+  return v;
 };
 
 export function placeholders(text) {
+  const { code, delims, indented } = headings(String(text)); // code is literal: only the raw check applies there
   return splitLines(text)
-    .map((line, i) => ({ line: i + 1, text: line }))
-    .filter((l) => PLACEHOLDER.test(l.text) || PLACEHOLDER.test(edgeUnderscores(l.text)));
+    .map((line, i) => ({ line: i + 1, text: line, literal: code.has(i) || delims.has(i) || indented.has(i) }))
+    .filter((l) => PLACEHOLDER.test(l.text) || (!l.literal && PLACEHOLDER.test(edgeUnderscores(l.text))))
+    .map(({ line, text: t }) => ({ line, text: t }));
 }
