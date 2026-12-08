@@ -12,7 +12,7 @@ import { appendEvent } from '../lib/ledger.mjs';
 import { runAllChecks, stubSource } from '../lib/checks.mjs';
 import { lockedSlices } from '../lib/gates.mjs';
 import { resolveCommand, runArgv } from '../lib/exec.mjs';
-import { holdoutSpellings, withoutLockinVars } from '../lib/holdout.mjs';
+import { holdoutSpellings, plainSpelling, remotePath, withoutLockinVars } from '../lib/holdout.mjs';
 
 export const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MARK_START = '<!-- lockin:start -->';
@@ -487,28 +487,42 @@ export function runsLockinCheck(text) {
     // printed: unverified.
     if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*(#.*)?$|<</.test(t)) return false;
     // A quote left open at the end of a line continues on the next lines as text (a multi-line
-    // `printf '...'` message), so a check line there might only be printed: unverified.
-    if (leavesQuoteOpen(t)) return false;
+    // `printf '...'` message), and an open `$(...)`, backtick or `(` runs the next lines in a subshell (a
+    // captured report), where `exec` and a failure don't end the hook: a check line there is unverified.
+    if (leavesLineOpen(t)) return false;
   }
   return false;
 }
 
-/** Whether a POSIX shell line ends inside a '...' or "..." string (comments and \ escapes understood). */
-function leavesQuoteOpen(line) {
-  let q = null;
+/**
+ * Whether a POSIX shell line ends inside something that continues on the next line: a '...' or "..."
+ * string, a `$(...)` or backtick command substitution, or a `(...)` subshell. Comments, `\` escapes and
+ * nesting (`"$(echo ")")"`) are understood.
+ */
+function leavesLineOpen(line) {
+  const open = []; // what closes each open context: '"', ')' or '`'
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
-    if (q === "'") { if (c === "'") q = null; continue; }
-    if (q === '"') {
-      if (c === '\\') i++;
-      else if (c === '"') q = null;
+    const top = open[open.length - 1];
+    if (c === '\\') { i++; continue; }
+    if (top === '"') {
+      if (c === '"') open.pop();
+      else if (c === '$' && line[i + 1] === '(') { open.push(')'); i++; }
+      else if (c === '`') open.push('`');
       continue;
     }
-    if (c === '\\') i++;
-    else if (c === "'" || c === '"') q = c;
-    else if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) return false; // a comment: the rest is not code
+    if (c === "'") {
+      const close = line.indexOf("'", i + 1);
+      if (close === -1) return true;
+      i = close;
+    } else if (c === '"') open.push('"');
+    else if (c === '`') { if (top === '`') open.pop(); else open.push('`'); }
+    else if (c === '$' && line[i + 1] === '(') { open.push(')'); i++; }
+    else if (c === '(') open.push(')');
+    else if (c === ')') { if (top === ')') open.pop(); }
+    else if (c === '#' && (i === 0 || /[\s;]/.test(line[i - 1]))) break; // a comment: the rest is not code
   }
-  return q !== null;
+  return open.length > 0;
 }
 
 /** git skips a hook file it cannot execute (POSIX); Windows has no such bit. */
@@ -691,39 +705,51 @@ function canonicalPath(p) {
  * not a path; a Glob pattern is resolved against its own base folder.
  */
 function holdoutNamed(tool, input, shell, holdout, cwd, home) {
-  const norm = (s) => s.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  const hs = [...new Set(holdout.flatMap((h) => [h, canonicalPath(h)]).filter(Boolean).map(norm))].filter(Boolean);
+  const win = process.platform === 'win32';
+  // Repeated separators name the same folder (`///home/u` is `/home/u`); a Windows UNC path keeps its
+  // leading pair.
+  const norm = (s) => {
+    const t = plainSpelling(s).replace(/\\/g, '/');
+    const lead = win && t.startsWith('//') ? '/' : '';
+    return lead + t.replace(/\/+/g, '/').replace(/\/$/, '').toLowerCase();
+  };
+  // Where a path really leads, except on another machine: resolving that would contact the server, so it
+  // is compared as written only.
+  const canon = (x) => (remotePath(x) ? null : canonicalPath(plainSpelling(x)));
+  const hs = [...new Set(holdout.flatMap((h) => [h, canon(h)]).filter(Boolean).map(norm))].filter(Boolean);
   if (!hs.length) return false;
   const under = (p) => hs.some((h) => p === h || p.startsWith(`${h}/`));
   // A path against a base folder, as the tool would take it. Windows applies `..` to the text and resolves a
   // drive-relative path (C:src) against that drive's folder: path.resolve does both. POSIX keeps the text,
   // and the file system's own resolution is compared below.
-  const against = (x, base) => (process.platform === 'win32' ? path.resolve(base, x) : `${base}${path.sep}${x}`);
-  // A UNC path (\\server\share) is compared as written only: resolving it would contact that server.
-  const unc = (x) => /^(\\\\|\/\/)/.test(x);
+  const against = (x, base) => (win ? path.resolve(base, x) : `${base}${path.sep}${x}`);
+  const expand = (x) => (home && (x === '~' || x.startsWith('~/') || x.startsWith('~\\')) ? `${home}${x.slice(1)}` : x);
+  // The path a word names, made absolute against `base` the way the tool would (null: relative, no base).
+  const absolute = (w, base) => {
+    const x = expand(w);
+    if (path.isAbsolute(x) || remotePath(x)) return x;
+    return base ? against(x, base) : null;
+  };
   const named = (w, base = cwd) => {
-    let x = w;
-    if (home && (x === '~' || x.startsWith('~/') || x.startsWith('~\\'))) x = `${home}${x.slice(1)}`;
-    if (unc(x)) return under(norm(x));
-    if (!path.isAbsolute(x)) {
-      if (!base) return under(norm(x));
-      x = against(x, base);
-    }
+    const x = absolute(w, base);
+    if (x === null) return under(norm(w));
     if (under(norm(x))) return true;
-    const c = canonicalPath(x);
+    const c = canon(x);
     return c !== null && under(norm(c));
   };
   if ([input.file_path, input.notebook_path, input.path].some((p) => typeof p === 'string' && named(p))) return true;
   if (tool === 'Glob' && typeof input.pattern === 'string') {
     // The pattern is relative to the Glob's own folder, which is itself relative to the tool's folder.
     const p = input.path;
-    const base = typeof p !== 'string' ? cwd : path.isAbsolute(p) || unc(p) || !cwd ? p : against(p, cwd);
+    const base = typeof p !== 'string' ? cwd : absolute(p, cwd) ?? p;
     if (named(input.pattern, base)) return true;
   }
   if (shell && typeof input.command === 'string') {
-    const text = norm(input.command);
+    // Comments are not code: the absolute-spelling search runs over the shell's own words.
+    const words = shellWords(input.command, tool === 'PowerShell');
+    const text = norm(words.join(' ')); // spaces: an unquoted spelling with spaces still matches
     if (hs.some((h) => new RegExp(`${escapeRe(h)}(?=$|[/\\s"'\`;|&()<>*?,])`).test(text))) return true;
-    if (shellWords(input.command, tool === 'PowerShell').some((w) => named(w))) return true;
+    if (words.some((w) => named(w))) return true;
   }
   return false;
 }

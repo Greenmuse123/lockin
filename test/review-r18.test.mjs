@@ -18,20 +18,23 @@ const layout = () => {
   return { base, vault: path.join(base, 'QA Vault'), cwd: path.join(base, 'repo') };
 };
 
-test('R18-1: a UNC path a command only prints is never resolved (no lookup on that server)', (t) => {
+test('R18-1: a UNC path a command only prints is never resolved (no lookup on that server)', { skip: !WIN && 'UNC paths are Windows paths' }, (t) => {
   const { vault, cwd } = layout();
   const seen = [];
   const real = fs.realpathSync.native;
   t.after(() => { fs.realpathSync.native = real; });
-  fs.realpathSync.native = (p, ...rest) => { seen.push(String(p)); return real(p, ...rest); };
+  // Active for the whole test: a lookup on the share is recorded and never forwarded.
+  fs.realpathSync.native = (p, ...rest) => {
+    if (/fileserver/i.test(String(p))) { seen.push(String(p)); throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }
+    return real(p, ...rest);
+  };
   const decide = (tool_name, command) => guardDecision({ tool_name, tool_input: { command } }, { holdout: [vault], cwd }).block;
   assert.equal(decide('PowerShell', "Write-Output '\\\\fileserver\\share\\manual.txt'"), false);
   assert.equal(decide('Bash', 'echo //fileserver/share/manual.txt'), false);
-  fs.realpathSync.native = real;
-  assert.deepEqual(seen.filter((p) => /fileserver/i.test(p)), []);
   // A UNC holdout is still matched as written.
   const share = '\\\\fileserver\\qa';
   assert.equal(guardDecision({ tool_name: 'PowerShell', tool_input: { command: `Get-Item ${share}\\scenarios.json` } }, { holdout: [share], cwd }).block, true);
+  assert.deepEqual(seen, []);
 });
 
 test('R18-2: a quote left open across lines (a multi-line message) is unverified, in install and doctor', async () => {

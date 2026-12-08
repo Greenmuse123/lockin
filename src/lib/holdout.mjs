@@ -58,8 +58,29 @@ export function holdoutSpellings(env, cwd = process.cwd()) {
   // Only an absolute setting: a bare name like `hidden` would match any folder of that name.
   const set = holdoutSetting(env);
   const out = new Set(path.isAbsolute(set) ? [set, dir] : [dir]);
-  try { out.add(fs.realpathSync.native(dir)); } catch { /* not there (yet): the configured spelling still counts */ }
+  // A folder on another machine is compared as written: resolving it would contact that server.
+  if (!remotePath(dir)) {
+    try { out.add(fs.realpathSync.native(dir)); } catch { /* not there (yet): the configured spelling still counts */ }
+  }
   return [...out];
+}
+
+/**
+ * A path in the spelling the file system takes it: on Windows `\\?\C:\x` and `\\.\C:\x` are the local
+ * `C:\x`, and `\\?\UNC\server\share` is `\\server\share`. Other platforms keep the text.
+ */
+export function plainSpelling(p) {
+  if (!WIN) return p;
+  return p.replace(/^[\\/]{2}[?.][\\/](?=[a-z]:)/i, '').replace(/^[\\/]{2}[?.][\\/]unc[\\/]/i, '\\\\');
+}
+
+/**
+ * Whether a path names another machine (Windows UNC, `\\server\share`), so looking it up would contact
+ * that server. Local namespaced spellings (`\\?\C:\x`) are not remote. POSIX has no such paths: there
+ * `//x` is the local `/x`.
+ */
+export function remotePath(p) {
+  return WIN && /^[\\/]{2}/.test(plainSpelling(p));
 }
 
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });

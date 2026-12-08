@@ -24,7 +24,7 @@ A principle without enforcement is a wish. Each row names the mechanism and the 
 | 16 | Environment over prompts: hooks and checks, not reminders | PT | the pre-commit hook and `init --ci` workflow run every check; the Claude guard hook (Bash, PowerShell, file tools) blocks approvals, hook bypasses, force-push, and evidence edits | Enforced in git and CI; best-effort in Claude Code (pattern matching, not a sandbox); advisory elsewhere | hooks/guard tests |
 | 17 | Sequence verifiable units | PT | each slice ends green before the gate; each stage gates the next | Enforced | e2e |
 | 18 | Evidence over claims | PT | hash-chained ledger; verify commands locked by hash | Tamper-evident | ledger tests |
-| 19 | Commands are code; untrusted text is data | all three | argv only, no shell; prompt over stdin; npm `.cmd` shims run as node + script; other batch files get restricted args; context paths can't escape the repo, symlinks included | Enforced | exec and core tests |
+| 19 | Commands are code; untrusted text is data | all three | argv only, no shell (except a Windows batch file, which only `cmd.exe` can run: restricted args); prompt over stdin; npm `.cmd` shims run as node + script; context paths can't escape the repo, symlinks included | Enforced | exec and core tests |
 
 ## Where the doctrines disagree, and how lockin settles it
 - **Prose versus structure.** ICM and MP add markdown (contracts, glossary, ADRs). PT calls prose the weakest layer. lockin keeps prose for *routing and judgment*, and moves every *rule* that can be checked into `factory/checks/`. Prose that only restates a check is deleted, and prose budgets are checked.
