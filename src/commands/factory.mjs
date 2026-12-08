@@ -420,11 +420,97 @@ const isLockinHook = (h, hook) => h && h.command === hook.command && JSON.string
  * reported as unverified, never as installed.
  */
 export function runsLockinCheck(text) {
-  // Only an unconditional top-level invocation counts. Once control flow appears (if, case, a loop, a
-  // function, a block, a continued line) whether a later line runs can't be read off the text, so the
-  // hook is reported as unverified rather than installed.
-  // The check line must also make a failure stop the commit: `exec node ... check`, `node ... check ||
-  // exit 1`, or a bare line when `set -e` is on or it is the hook's last command.
+  return lockinCheckLine(text) !== null;
+}
+
+// Words that change which later lines run, or hand the hook to something else, when they start a command:
+// a hook using them before the check is unverified.
+const CONTROL = new Set(['if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'while', 'until', 'for', 'select', 'do', 'done',
+  'function', '{', '}', '[[', ']]', '!', 'time', 'coproc', 'return', 'trap', 'exec', 'eval', 'source', '.', 'command', 'builtin']);
+
+/**
+ * A POSIX shell line read as a whitelist: plain words (letters, digits and `_./:=@,+%~^-`, `$NAME` and
+ * `${NAME}`), '...' strings, "..." strings with only `$NAME`/`${NAME}` expansions, the operators `;` `&&`
+ * `||` `|`, simple redirections (`>`, `>>`, `2>&1`, `<`), and a comment starting a word. Returns the
+ * commands, each a list of words (quotes removed; `.ops` holds the operators between them), or null for anything else: command substitution,
+ * backticks, here-documents, subshells, groups, globs, a line that ends on an operator or a backslash.
+ * Every construct outside this list is unverified, so new shell syntax can't hide control flow.
+ */
+function plainCommands(line) {
+  const out = [[]];
+  const ops = [];
+  let i = 0;
+  let pendingOp = false;
+  const name = /^\$(\{[A-Za-z_]\w*\}|[A-Za-z_]\w*|[0-9?#@*])/;
+  while (i < line.length) {
+    const c = line[i];
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '#') break; // a comment: starts a word, runs to the end of the line
+    const op = line.slice(i).match(/^(&&|\|\||;|\|)/);
+    if (op) {
+      if (!out[out.length - 1].length) return null; // an operator with no command before it
+      out.push([]);
+      ops.push(op[0]);
+      pendingOp = true;
+      i += op[0].length;
+      continue;
+    }
+    const redir = line.slice(i).match(/^[0-9]?(>>|>&[0-9]|>|<(?![<&(]))/);
+    if (redir) {
+      i += redir[0].length;
+      if (/&[0-9]$/.test(redir[0])) continue; // 2>&1 needs no target
+      while (/\s/.test(line[i] || '')) i++;
+      if (i >= line.length || /[#;&|<>]/.test(line[i])) return null;
+    }
+    // One word: plain characters, quoted parts and simple expansions, side by side.
+    let w = '';
+    let any = false;
+    while (i < line.length && !/[\s;&|<>]/.test(line[i])) {
+      const d = line[i];
+      if (/[A-Za-z0-9_./:=@,+%~^-]/.test(d)) { w += d; i++; } else if (d === '$') {
+        const m = line.slice(i).match(name);
+        if (!m) return null;
+        w += m[0];
+        i += m[0].length;
+      } else if (d === "'") {
+        const close = line.indexOf("'", i + 1);
+        if (close === -1) return null;
+        w += line.slice(i + 1, close);
+        i = close + 1;
+      } else if (d === '"') {
+        let j = i + 1;
+        for (; j < line.length && line[j] !== '"'; j++) {
+          if (line[j] === '`' || line[j] === '\\') return null;
+          if (line[j] === '$') {
+            const m = line.slice(j).match(name);
+            if (!m) return null;
+            j += m[0].length - 1;
+          }
+        }
+        if (j >= line.length) return null;
+        w += line.slice(i + 1, j);
+        i = j + 1;
+      } else return null; // ( ) { } ` \ * ? [ ! and anything else
+      any = true;
+    }
+    if (!any) return null;
+    if (!redir) out[out.length - 1].push(w);
+    pendingOp = false;
+  }
+  if (pendingOp) return null; // continues on the next line, conditionally
+  const cmds = out.filter((cmd) => cmd.length);
+  cmds.ops = ops;
+  return cmds;
+}
+
+/**
+ * The hook's unconditional top-level `node factory/lockin.mjs check` line, as `{ staged }`, or null when
+ * the hook is not verified to run it so that a failure blocks the commit. Before the check, every line must
+ * be plain commands (plainCommands) that can't branch or end the hook: no control words, no `exit` but a
+ * literal failure. `set` lines are followed for errexit. The check line itself is unindented and is
+ * `exec node ... check`, `node ... check || exit N`, or a bare line when errexit is on or nothing follows.
+ */
+export function lockinCheckLine(text) {
   const lines = String(text).split(/\r?\n/);
   let setE = false;
   // The interpreter line counts too: `#!/bin/sh -n` only checks syntax and `-s` reads commands from stdin
@@ -434,119 +520,73 @@ export function runsLockinCheck(text) {
     const words = lines[0].slice(2).trim().split(/\s+/);
     let k = 0;
     if (/(^|\/)env$/.test(words[0])) k = 1;
-    if (!/(^|\/)(sh|bash|dash|ksh|zsh)$/.test(words[k] || '')) return false;
+    if (!/(^|\/)(sh|bash|dash|ksh|zsh)$/.test(words[k] || '')) return null;
     for (const opt of words.slice(k + 1)) {
-      if (!/^-[euxvfaC]+$/.test(opt)) return false;
+      if (!/^-[euxvfaC]+$/.test(opt)) return null;
       if (opt.includes('e')) setE = true;
     }
   }
-  for (let i = 0; i < lines.length; i++) {
+  const isCheck = (cmd) => {
+    let k = cmd[0] === 'exec' ? 1 : 0;
+    if (cmd[k] !== 'node' || !/^(\.\/)?factory\/lockin\.mjs$/.test(cmd[k + 1] || '') || cmd[k + 2] !== 'check') return false;
+    return true;
+  };
+  for (let i = lines[0].startsWith('#!') ? 1 : 0; i < lines.length; i++) {
     const l = lines[i];
     const t = l.trim();
     if (!t || t.startsWith('#')) continue;
-    if (/^set(\s|$)/.test(t)) {
-      // Follow errexit through every `set` line (`set -e`, `set +e`, `set -o errexit`, `set +o errexit`).
-      // A `set` line with anything but plain options can't be read reliably: unverified.
-      const tok = t.split(/\s+/).slice(1);
-      // Options only: `--` or any operand (`set -- -e` sets positional arguments, not errexit) is a form
-      // whose effect isn't read here, so the hook is unverified.
-      if (tok.some((x) => !/^([-+][a-zA-Z]+|[a-z]+)$/.test(x))) return false;
-      for (let k = 0; k < tok.length; k++) {
-        const x = tok[k];
-        if (!/^[-+]/.test(x)) return false; // an operand that is not an -o/+o option name
-        const on = x[0] === '-';
-        if (x.slice(1).includes('e')) setE = on;
-        if (on && x.slice(1).includes('n')) return false; // noexec: the shell reads the rest without running it
-        if (x.endsWith('o')) {
-          // `-o name` (also at the end of a cluster like -euo): the next word names the option.
-          const name = tok[k + 1];
-          if (!name || /^[-+]/.test(name)) return false;
-          if (name === 'errexit') setE = on;
-          if (on && name === 'noexec') return false;
-          k++;
+    const cmds = plainCommands(t);
+    if (cmds === null || l !== t) return null; // unreadable, or indented (inside something)
+    const at = cmds.findIndex(isCheck);
+    if (at !== -1) {
+      // Exactly the check, alone: `exec node ... check [--staged]`, or `node ... check [--staged] || exit N`.
+      const cmd = cmds[0];
+      const args = cmd.slice(cmd[0] === 'exec' ? 4 : 3);
+      if (at !== 0 || args.some((a) => a !== '--staged')) return null;
+      const staged = args.includes('--staged');
+      if (cmd[0] === 'exec' && cmds.length === 1) return { staged };
+      if (cmd[0] === 'exec') return null;
+      if (cmds.length === 2 && cmds.ops[0] === '||' && cmds[1].length === 2 && cmds[1][0] === 'exit' && /^[1-9]\d*$/.test(cmds[1][1])) return { staged };
+      if (cmds.length !== 1) return null;
+      const rest = lines.slice(i + 1).every((x) => !x.trim() || x.trim().startsWith('#'));
+      return setE || rest ? { staged } : null;
+    }
+    for (const cmd of cmds) {
+      let k = 0;
+      while (k < cmd.length && /^[A-Za-z_]\w*=/.test(cmd[k])) k++; // VAR=value prefixes
+      const head = cmd[k];
+      if (head === undefined) continue;
+      // Any of these words anywhere on the line hands control elsewhere (`env X=1 exec ./shared`): fail closed.
+      if (cmd.some((w) => w === 'exec' || w === 'eval' || w === 'source' || w === '.')) return null;
+      if (CONTROL.has(head)) return null;
+      if (head === 'exit') {
+        if (cmd.length !== k + 2 || !/^[1-9]\d*$/.test(cmd[k + 1])) return null; // exit 0, exit $x, bare exit
+        continue;
+      }
+      if (head === 'set') {
+        // Follow errexit (`set -e`, `set +e`, `set -o errexit`, `set +o errexit`). Only options, alone on
+        // the line: `set --` or any operand sets positional arguments, so the hook is unverified.
+        if (cmds.length !== 1 || k !== 0) return null;
+        const tok = cmd.slice(1);
+        for (let j = 0; j < tok.length; j++) {
+          const x = tok[j];
+          if (!/^[-+][a-zA-Z]+$/.test(x)) return null;
+          const on = x[0] === '-';
+          if (x.slice(1).includes('e')) setE = on;
+          if (on && x.slice(1).includes('n')) return null; // noexec: the rest is read, not run
+          if (x.endsWith('o')) {
+            // `-o name` (also at the end of a cluster like -euo): the next word names the option.
+            const opt = tok[j + 1];
+            if (!opt || /^[-+]/.test(opt)) return null;
+            if (opt === 'errexit') setE = on;
+            if (on && opt === 'noexec') return null;
+            j++;
+          }
         }
       }
-      continue;
     }
-    // Every rule below reads the code without its comment (`... check --staged # snapshot` is the check).
-    const code = withoutComment(t);
-    const m = code.match(/^(exec\s+)?node\s+["']?(?:\.\/)?factory\/lockin\.mjs["']?\s+check(?:\s+--staged)?(\s*\|\|\s*exit\s+([1-9]\d*))?\s*$/);
-    if (m) {
-      if (t !== l) return false;
-      if (m[1] || m[2]) return true;
-      return setE || lines.slice(i + 1).every((x) => !x.trim() || x.trim().startsWith('#'));
-    }
-    if (/^(exec\s+)?node\s+["']?(\.\/)?factory\/lockin\.mjs["']?\s+check(\s|$)/.test(code)) return false; // || true, &, pipes: unverified
-    // A line that may end the hook successfully before the check (`exit`, `exit 0`, `|| exit 0`, `exit $x`,
-    // `return`, `exec`) means nothing after it counts. `exit 1` and other literal failures are fine: they
-    // block the commit too.
-    const exits = [...code.matchAll(/(?:^|[\s;&|(])(exit|return)(?=\s|;|\)|$)\s*([^\s;)&|]*)/g)];
-    // `exec`, `eval`, `source` or `.` hands control to something else, which may exit successfully without
-    // coming back (`[ -x ./shared ] && exec ./shared`, `STAGE=x exec ./shared`, `command -p exec ./shared`).
-    // Whatever prefixes it, such a word anywhere on a line before the check makes the hook unverified (a
-    // word inside quoted text counts too: fail closed). One linear pass over the words, no backtracking.
-    const handsOff = code.split(/[\s;&|()<>`"'=]+/).some((w) => w === 'exec' || w === 'eval' || w === 'source' || w === '.');
-    if (exits.some((x) => x[1] === 'return' || !/^[1-9]\d*$/.test(x[2])) || handsOff) return false;
-    // A line ending in `&&`, `||` or `|` continues on the next line, which then runs only on a condition:
-    // unverified, like a backslash continuation. A here-document (`<<`) turns the lines after it into text,
-    // so a check line there might only be printed: unverified.
-    if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*$|<</.test(code)) return false;
-    // A `{` word outside quotes opens a group, whatever follows it on the line (`test -n "$CI" && { echo
-    // CI; ...`): the lines after it may run only on a condition.
-    if (/(^|[\s;&|()])\{(\s|$)/.test(code.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""'))) return false;
-    // A quote left open at the end of a line continues on the next lines as text (a multi-line
-    // `printf '...'` message), and an open `$(...)`, backtick or `(` runs the next lines in a subshell (a
-    // captured report), where `exec` and a failure don't end the hook: a check line there is unverified.
-    if (leavesLineOpen(t)) return false;
   }
-  return false;
-}
-
-/** A POSIX shell line without its trailing comment (a `#` starting a word outside quotes), trimmed. */
-function withoutComment(line) {
-  let q = null;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (c === '\\' && q !== "'") { i++; continue; }
-    if (q) { if (c === q) q = null; continue; }
-    if (c === "'" || c === '"') q = c;
-    else if (c === '#' && (i === 0 || /[\s;&|(]/.test(line[i - 1]))) return line.slice(0, i).trimEnd();
-  }
-  return line;
-}
-
-/**
- * Whether a POSIX shell line ends inside something that continues on the next line: a '...' or "..."
- * string, a `$(...)` or backtick command substitution, or a `(...)` subshell. Comments, `\` escapes and
- * nesting (`"$(echo ")")"`) are understood.
- */
-function leavesLineOpen(line) {
-  const open = []; // what closes each open context: '"', ')' or '`'
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    const top = open[open.length - 1];
-    if (c === '\\') { i++; continue; }
-    if (top === '"') {
-      if (c === '"') open.pop();
-      else if (c === '$' && line[i + 1] === '(') { open.push(')'); i++; }
-      else if (c === '`') open.push('`');
-      continue;
-    }
-    if (c === "'") {
-      const close = line.indexOf("'", i + 1);
-      if (close === -1) return true;
-      i = close;
-    } else if (c === '"') open.push('"');
-    else if (c === '`') { if (top === '`') open.pop(); else open.push('`'); }
-    else if (c === '$' && line[i + 1] === '(') { open.push(')'); i++; }
-    else if (c === '(') open.push(')');
-    // A `case` pattern ends in an unmatched `)` (`text) echo x ;;`), so parentheses can't be counted inside
-    // a substitution or subshell that holds one: unverified.
-    else if (open.length && /^case(\s|$)/.test(line.slice(i)) && (i === 0 || /[\s;&|(`]/.test(line[i - 1]))) return true;
-    else if (c === ')') { if (top === ')') open.pop(); }
-    else if (c === '#' && (i === 0 || /[\s;]/.test(line[i - 1]))) break; // a comment: the rest is not code
-  }
-  return open.length > 0;
+  return null;
 }
 
 /** git skips a hook file it cannot execute (POSIX); Windows has no such bit. */
@@ -591,7 +631,7 @@ export async function hooks({ args, flags, io }) {
         if (!hookRunnable(file)) {
           io.err(`git: ${file} is yours and runs lockin check, but it is not executable, so git skips it: chmod +x it`);
           code = 1;
-        } else io.out(`git: ${file} is yours and already runs lockin check; left as is${/--staged/.test(existing) ? '' : ' (add --staged so it checks what is committed)'}`);
+        } else io.out(`git: ${file} is yours and already runs lockin check; left as is${lockinCheckLine(existing).staged ? '' : ' (add --staged so it checks what is committed)'}`);
       } else if (!ours) {
         const mentions = /lockin\.mjs["']?\s+check/.test(existing);
         io.err(`git: ${file} exists and is not lockin's${mentions ? ' (it runs lockin check only conditionally, or after control flow, so it is unverified)' : ''}; left as is. Add this as an unconditional top-level line yourself:\n  node factory/lockin.mjs check --staged || exit 1`);
@@ -709,16 +749,42 @@ function shellWords(cmd, powershell = false, depth = 0) {
   end();
   // A command string handed to another shell (`sh -c 'ls a b'`, `pwsh -Command '...'`) is split by that
   // shell's rules too.
+  // The interpreter's options are walked to find the script: `bash -e -c`, `bash -ce`, `bash -o pipefail
+  // -c`, `pwsh -NoProfile -Command`. Once a word is read as a script, its parsed words replace it (its
+  // comments are not paths).
   const nested = [];
+  const scripts = new Set();
   if (depth < 4) {
-    for (let k = 1; k < words.length - 1; k++) {
-      const name = path.basename(words[k - 1]).toLowerCase().replace(/\.exe$/, '');
-      const flag = words[k].toLowerCase();
-      if (/^(sh|bash|dash|ksh|zsh)$/.test(name) && /^-[a-z]*c$/.test(flag)) nested.push(...shellWords(words[k + 1], false, depth + 1));
-      if (/^(pwsh|powershell)$/.test(name) && /^-(c|command)$/.test(flag)) nested.push(...shellWords(words[k + 1], true, depth + 1));
+    for (let k = 0; k < words.length; k++) {
+      const name = path.basename(words[k].replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '');
+      if (/^(sh|bash|dash|ksh|zsh)$/.test(name)) {
+        let j = k + 1;
+        let script = false;
+        for (; j < words.length && /^[-+][A-Za-z-]/.test(words[j]); j++) {
+          const opt = words[j];
+          if (opt === '--') { j++; break; }
+          if (/^--/.test(opt)) continue; // long options (--norc, --login) take no operand here
+          if (opt.slice(1).includes('c')) script = true;
+          if (/^[-+][A-Za-z]*o$/.test(opt) || /^[-+][A-Za-z]*O$/.test(opt)) j++; // -o name, -O shopt
+        }
+        if (script && j < words.length) { scripts.add(j); nested.push(...shellWords(words[j], false, depth + 1)); }
+      } else if (/^(pwsh|powershell)$/.test(name)) {
+        const valued = /^-(executionpolicy|ex|ep|workingdirectory|wd|configurationname|config|settingsfile|inputformat|in|outputformat|of|o|version|v|windowstyle|w|psconsolefile|custompipename)$/i;
+        let j = k + 1;
+        for (; j < words.length && words[j].startsWith('-'); j++) {
+          if (/^-(c|command)$/i.test(words[j])) {
+            // Everything after -Command is the script.
+            const rest = words.slice(j + 1);
+            rest.forEach((_, n) => scripts.add(j + 1 + n));
+            nested.push(...shellWords(rest.join(' '), true, depth + 1));
+            break;
+          }
+          if (valued.test(words[j])) j++;
+        }
+      }
     }
   }
-  return words.concat(nested).flatMap((x) => {
+  return words.filter((_, n) => !scripts.has(n)).concat(nested).flatMap((x) => {
     // PowerShell takes a parameter's value after a colon (`-LiteralPath:'\\server\share\x'`): the value
     // is the path, the word as a whole is not one.
     const param = powershell && x.match(/^-[A-Za-z][\w-]*:(.+)$/s);

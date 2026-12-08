@@ -36,7 +36,7 @@ test('R20-1: a case pattern inside an open substitution is unverified, in instal
   assert.equal(runsLockinCheck(`#!/bin/sh\n(case x in a) true ;; esac\n${check}\n)\n`), false, 'a subshell');
   assert.equal(runsLockinCheck(`#!/bin/sh\nkind=$(case "$1" in a) echo a ;; esac)\n${check}\n`), false, 'fails closed on one line too');
   assert.equal(runsLockinCheck(`#!/bin/sh\necho "the case (closed)"\n${check}\n`), true, 'the word in text');
-  assert.equal(runsLockinCheck(`#!/bin/sh\nhead=$(git rev-parse HEAD)\n${check}\n`), true);
+  assert.equal(runsLockinCheck(`#!/bin/sh\nhead=$(git rev-parse HEAD)\n${check}\n`), false, 'since R23 any substitution is unverified');
   const dir = await repo();
   const file = path.join(dir, '.git', 'hooks', 'pre-commit');
   fs.writeFileSync(file, hook);

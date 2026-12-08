@@ -43,7 +43,8 @@ test('R18-2: a quote left open across lines (a multi-line message) is unverified
   assert.equal(runsLockinCheck(`#!/bin/sh\necho "start\n${check}\n"\n`), false);
   assert.equal(runsLockinCheck(`#!/bin/sh\necho "it's fine"\n${check}\n`), true, 'a balanced line');
   assert.equal(runsLockinCheck(`#!/bin/sh\necho ok # don't worry\n${check}\n`), true, 'a quote in a comment');
-  assert.equal(runsLockinCheck(`#!/bin/sh\necho don\\'t\n${check}\n`), true, 'an escaped quote');
+  // Since R23 only plain commands count before the check: a `\` escape is outside the whitelist.
+  assert.equal(runsLockinCheck(`#!/bin/sh\necho don\\'t\n${check}\n`), false, 'an escaped quote: unverified (fail closed)');
   const dir = await repo();
   const file = path.join(dir, '.git', 'hooks', 'pre-commit');
   fs.writeFileSync(file, hook);

@@ -40,8 +40,9 @@ test('R19-1: a check run inside a command substitution (a captured report) is un
   assert.equal(runsLockinCheck(`#!/bin/sh\nreport=$(echo begin\n${check}\n)\necho "$report"\n`), false, 'no quotes, no trailing (');
   assert.equal(runsLockinCheck(`#!/bin/sh\n(echo begin\n${check}\n)\n`), false, 'a subshell');
   assert.equal(runsLockinCheck(`#!/bin/sh\nreport=\`echo start\n${check}\n\`\necho "$report"\n`), false, 'backticks');
-  assert.equal(runsLockinCheck(`#!/bin/sh\nhead=$(git rev-parse HEAD)\n${check}\n`), true, 'a closed substitution');
-  assert.equal(runsLockinCheck(`#!/bin/sh\necho "at $(date) (local)"\n${check}\n`), true, 'nested and quoted');
+  // Since R23 only plain commands count before the check: any command substitution is unverified.
+  assert.equal(runsLockinCheck(`#!/bin/sh\nhead=$(git rev-parse HEAD)\n${check}\n`), false, 'a closed substitution: unverified (fail closed)');
+  assert.equal(runsLockinCheck(`#!/bin/sh\necho "at $(date) (local)"\n${check}\n`), false, 'nested and quoted: unverified (fail closed)');
   assert.equal(runsLockinCheck(`#!/bin/sh\necho ok # (see notes\n${check}\n`), true, 'a parenthesis in a comment');
   const dir = await repo();
   const file = path.join(dir, '.git', 'hooks', 'pre-commit');
