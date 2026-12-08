@@ -283,29 +283,32 @@ export function headings(markdown) {
       para = null;
       continue;
     }
-    if (/^ {0,3}>/.test(rest)) {
-      // Inside a quote: after "> " a blank line ends its paragraph, and four more columns with no open quoted
-      // paragraph are an indented code block.
-      const inner = rest.replace(/^(?: {0,3}> ?)+/, ''); // every nested quote marker, each with its one space of padding
-      if (/^[ \t]*$/.test(inner)) para = null;
-      else if (/^ {4}/.test(inner) && !(para && para.quoted)) { indented.add(i); para = null; }
-      else para = { quoted: true };
-      continue;
-    }
     // List markers open (nested) items: "- ```sh" opens a fence inside one.
     let marked = false; // a list marker on this line starts a new item (its first line is never a continuation)
     for (let m; (m = rest.match(/^( {0,3})([-*+]|\d{1,9}[.)])( +|$)/)); ) {
       // In an open paragraph, an empty item or an ordered item not starting at 1 is a continuation line.
-      if (!marked && para && !para.quoted && (/^[ \t]*$/.test(rest.slice(m[0].length)) || (/\d/.test(m[2]) && parseInt(m[2], 10) !== 1))) break;
+      if (!marked && para && !para.quoted && para.base === base && (/^[ \t]*$/.test(rest.slice(m[0].length)) || (/\d/.test(m[2]) && parseInt(m[2], 10) !== 1))) break;
       marked = true;
       // Content starts after 1-4 spaces of padding; with none, or five or more (indented code), after one.
       // A blank item (only spaces after the marker) also starts its content one column after the marker.
-      const empty = rest.slice(m[0].length).trim() === '';
+      const empty = /^[ \t]*$/.test(rest.slice(m[0].length)); // U+00A0 is content, not blank
       const w = m[1].length + m[2].length + (!empty && m[3].length >= 1 && m[3].length <= 4 ? m[3].length : 1);
       base += w;
       rest = rest.slice(w);
       list.push(base);
       if (empty || m[3].length >= 5) break;
+    }
+    if (/^ {0,3}>/.test(rest)) {
+      // Inside a quote (also one opened on a list item's first line): a blank line ends its paragraph, and
+      // four more columns are an indented code block unless they continue an open quoted paragraph at the
+      // same or a greater depth (a deeper quote is a new container and starts fresh).
+      const q = rest.match(/^(?: {0,3}> ?)+/)[0]; // every nested quote marker, each with its one space of padding
+      const depth = (q.match(/>/g) || []).length;
+      const inner = rest.slice(q.length);
+      if (/^[ \t]*$/.test(inner)) para = null;
+      else if (/^ {4}/.test(inner) && !(para && para.quoted && depth <= para.depth)) { indented.add(i); para = null; }
+      else para = { quoted: true, depth };
+      continue;
     }
     if (marked && /^ {4}/.test(rest)) { indented.add(i); para = null; continue; } // "-     code": the item opens with code
     // A backtick opener has no backtick after it anywhere on the physical line (that is inline code).
@@ -438,7 +441,7 @@ export function inlineScan(s) {
   let i = 0;
   const text = (t) => { out += t; plain += t; };
   while (i < s.length) {
-    if (s[i] === '\\' && i + 1 < s.length) { text(s.slice(i, i + 2)); i += 2; continue; } // an escape is text
+    if (s[i] === '\\' && i + 1 < s.length) { out += s.slice(i, i + 2); plain += ' '; i += 2; continue; } // an escape is literal text (an escaped "&" starts no reference)
     if (s[i] === '<') {
       TAG_AT.lastIndex = i;
       const t = TAG_AT.exec(s);
@@ -637,9 +640,21 @@ export function listLines(text) {
 /** Bullet or numbered list items in a block of markdown. */
 export function listItems(text) {
   if (!text) return [];
+  // ctx: 'none' after a blank line, 'list' inside a list, 'para' inside a paragraph. In a paragraph an empty
+  // item or an ordered item not starting at 1 continues the paragraph (CommonMark's interruption rule).
+  let ctx = 'none';
   return text
     .split('\n')
-    .map((l) => (containerCode(l) ? null : listItemText(l))) // every character, a pasted line separator too; indented code (in a container too) is not an item
+    .map((l) => {
+      if (/^[ \t]*$/.test(l)) { ctx = 'none'; return null; }
+      if (containerCode(l)) return null; // indented code (in a container too) is not an item
+      const item = listItemText(l); // every character, a pasted line separator too
+      const m = expandTabs(l).match(/^ {0,3}(?:[-*+]|(\d{1,9})[.)])/);
+      if (item !== null && ctx === 'para' && (item === '' || (m && m[1] !== undefined && parseInt(m[1], 10) !== 1))) return null;
+      if (item !== null) ctx = 'list';
+      else if (ctx !== 'list') ctx = 'para';
+      return item;
+    })
     .filter(Boolean)
     .map((t) => t.trim())
     .filter(showsText); // an item a reader sees says something (an empty link label does not)
