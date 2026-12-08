@@ -59,7 +59,8 @@ test('R57-1: a check that rewrites approved evidence during gate 06 voids the pa
   const g = await cli(dir, ['gate']).catch((e) => ({ code: 99, err: e.message }));
   delete process.env.FORMAT_PROOF;
   assert.notEqual(g.code, 0);
-  assert.match(g.err, /changed after their gate passed while this gate ran: 05-prove/);
+  // Caught by the evidence check rerun after learned checks (R59-3), or by the append guard.
+  assert.match(g.err, /artifacts-intact \(after learned checks\)" fails: .*05-prove|changed after their gate passed while this gate ran: 05-prove/);
   assert.equal(events(dir, rd).some((e) => e.type === 'gate_pass' && e.stage === '06-ship'), false);
 });
 

@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { insideRoot, listItems, listLines, placeholders, readJson, readText, section, sectionCount, sha256 } from './core.mjs';
+import { insideRoot, listItems, listLines, nameLines, placeholders, readJson, readText, section, sectionCount, sha256 } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -178,7 +178,9 @@ export function shippedCommit(root, md) {
 /** A governed section appears at most once: a second copy would be read by a person but not by the gate. */
 function onlyOnce(md, file, names, fail) {
   for (const n of names) {
-    const c = sectionCount(md, n);
+    // The parsed count, or the parser-free count of lines that name the section, whichever is larger:
+    // Markdown a person reads as a second section never slips past a parser corner case.
+    const c = Math.max(sectionCount(md, n), nameLines(md, n));
     if (c > 1) fail(`${file} has ${c} "## ${n}" sections; keep one`);
   }
 }

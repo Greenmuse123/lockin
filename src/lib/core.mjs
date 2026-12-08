@@ -224,10 +224,10 @@ export function headings(markdown) {
   // and the fence with it, and is then read again in whatever items still contain it.
   const list = [];
   let fence = null; // { mark, base }
-  let para = null; // the paragraph being read ({ start, base, text }), which an underline makes a Setext heading
+  let para = null; // the paragraph being read ({ start, base, text, quoted }), which an underline makes a Setext heading
   const lead = (s) => s.match(/^ */)[0].length;
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].replace(/^[ \t]+/, (w) => w.replace(/\t/g, '    '));
+    const line = expandTabs(lines[i]);
     const blank = line.trim() === '';
     if (fence) {
       if (!blank && fence.base > 0 && lead(line) < fence.base) {
@@ -241,6 +241,16 @@ export function headings(markdown) {
     if (!blank) while (list.length && lead(line) < list[list.length - 1]) list.pop();
     let base = blank || !list.length ? 0 : list[list.length - 1];
     let rest = line.slice(base);
+    // A Setext underline (= or -) ends the open paragraph as a heading. It is tested before list markers:
+    // a lone "-" under a paragraph is an underline, never an empty list item. A quoted paragraph (and the
+    // lazy lines that continue it) is never a heading: what follows it is a thematic break.
+    const under = rest.match(/^ {0,3}(=+|-+)[ \t]*$/);
+    if (under && para && para.base === base) { // a quoted paragraph has no base, so it never matches
+      out.push({ level: under[1][0] === '=' ? 1 : 2, name: para.text.join(' ').trim(), line: para.start, end: i });
+      para = null;
+      continue;
+    }
+    if (/^ {0,3}>/.test(rest)) { para = { quoted: true }; continue; }
     // List markers open (nested) items: "- ```sh" opens a fence inside one.
     for (let m; (m = rest.match(/^( {0,3})([-*+]|\d{1,9}[.)])( +|$)/)); ) {
       // Content starts after 1-4 spaces of padding; with none, or five or more (indented code), after one.
@@ -265,24 +275,52 @@ export function headings(markdown) {
       para = null;
       continue;
     }
-    // A Setext heading: a paragraph (in the same container) underlined with = (level 1) or - (level 2).
-    const under = rest.match(/^ {0,3}(=+|-+)[ \t]*$/);
-    if (under && para && para.base === base) {
-      out.push({ level: under[1][0] === '=' ? 1 : 2, name: para.text.join(' ').trim(), line: para.start, end: i });
-      para = null;
-      continue;
-    }
     if (blank || under) para = null;
+    else if (para && para.quoted) continue; // a lazy line of the quoted paragraph
     else if (para && para.base === base) para.text.push(rest.trim());
     else para = { start: i, base, text: [rest.trim()] };
   }
   return { lines, list: out };
 }
 
+/** A line with tabs expanded to 4-column stops (CommonMark reads structure that way). */
+function expandTabs(line) {
+  if (!line.includes('\t')) return line;
+  let out = '';
+  for (const ch of line) out += ch === '\t' ? ' '.repeat(4 - (out.length % 4)) : ch;
+  return out;
+}
+
 /** How many "## name" sections a document has (case ignored). */
 export function sectionCount(markdown, name) {
   const want = name.trim().toLowerCase();
   return headings(markdown).list.filter((h) => h.level === 2 && h.name.toLowerCase() === want).length;
+}
+
+/**
+ * A fail-closed count that needs no Markdown parser: lines whose only words are the section name (after
+ * any heading, quote, list or emphasis marks). Only lines inside a plain fence (an unindented ``` or ~~~
+ * opener with no backtick after it, closed by a matching line) are skipped, and only when no line starts
+ * an HTML block (inside which a fence line is literal text).
+ */
+export function nameLines(markdown, name) {
+  const want = name.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ +/g, '\\s+');
+  const re = new RegExp(`^[\\s>#*+_\\-=.)\\d]*${want}[\\s#:*_]*$`, 'i');
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  const html = lines.some((l) => /^ {0,3}</.test(l));
+  let fence = null;
+  let n = 0;
+  for (const l of lines) {
+    if (fence) {
+      const c = l.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (c && c[1][0] === fence[0] && c[1].length >= fence.length) fence = null;
+      if (!html) continue;
+    }
+    const o = l.match(/^(`{3,}|~{3,})([^\n]*)$/);
+    if (!fence && o && (o[1][0] === '~' || !o[2].includes('`'))) { fence = o[1]; if (!html) continue; }
+    if (re.test(l)) n++;
+  }
+  return n;
 }
 
 export function section(markdown, name) {

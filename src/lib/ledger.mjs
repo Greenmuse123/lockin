@@ -84,6 +84,24 @@ function withLock(file, fn) {
   }
 }
 
+/** Whether a non-empty file's last byte is not a newline (a record must never be glued onto it). */
+function endsOpen(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    if (!size) return false;
+    const b = Buffer.alloc(1);
+    fs.readSync(fd, b, 0, 1, size - 1);
+    return b[0] !== 0x0a;
+  } catch (e) {
+    if (e.code === 'ENOENT') return false;
+    throw e;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 export function appendEvent(file, event, guard = null) {
   // Read, hash and append as one step: two processes must never chain onto the same predecessor.
   return withLock(file, () => {
@@ -92,7 +110,7 @@ export function appendEvent(file, event, guard = null) {
     const prev = events.length ? events[events.length - 1].hash : GENESIS;
     const body = { ...event, ts: event.ts ?? new Date().toISOString(), prev };
     const record = { ...body, hash: hashEvent(prev, body) };
-    fs.appendFileSync(file, JSON.stringify(record) + '\n');
+    fs.appendFileSync(file, (endsOpen(file) ? '\n' : '') + JSON.stringify(record) + '\n');
     return record;
   });
 }

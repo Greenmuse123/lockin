@@ -56,7 +56,7 @@ test('R58-1: a check that reformats the sealed proof manifest during gate 06 voi
   const g = await cli(dir, ['gate']).catch((e) => ({ code: 99, err: e.message }));
   delete process.env.FORMAT_MANIFEST;
   assert.notEqual(g.code, 0);
-  assert.match(g.err, /a check changed run evidence while gate 06 ran: .*proof manifest .* was edited/);
+  assert.match(g.err, /(artifacts-intact \(after learned checks\)" fails|a check changed run evidence while gate 06 ran): .*proof manifest .* was edited/);
   assert.equal(events(dir, rd).some((e) => e.type === 'gate_pass' && e.stage === '06-ship'), false);
 });
 

@@ -10,7 +10,7 @@ For each slice, in `blocked_by` order (`node factory/lockin.mjs status` lists th
 1. `node factory/lockin.mjs context --slice <id>`. Load that, plus the files the slice names.
 2. **Name the data shape first.** Types, structures, and what flows across each boundary.
 3. **Write the test** that expresses the acceptance criterion, through the public interface. Test behavior, not internals; a refactor should never break it.
-4. `node factory/lockin.mjs verify --slice <id>` must be **RED**. If it passes already, the test is wrong.
+4. `node factory/lockin.mjs verify --slice <id>` must be **RED**. If it passes already, the test is wrong: fix it, then, because that GREEN is already recorded, run `node factory/lockin.mjs rewind 03-slice`, pass that gate again, and record fresh RED then GREEN for every slice.
 5. **Make it pass** with the smallest change. No speculative options, layers, or "while I'm here" edits.
 6. `verify --slice <id>` again: **GREEN**.
 7. **Refactor** while green. Delete before you add. Collapse one-caller wrappers. Prefer a deep module (a small interface hiding real work) over many shallow ones.
