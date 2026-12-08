@@ -95,6 +95,7 @@ const GENERATED_BEFORE = {
   ],
   'factory/stages/03-slice/CONTEXT.md': [
     '5e64e971bdd3ee49c80b25d195be190223a9d8c770365b4181d983ac4a65b727',
+    '86f437da7ae2a66cb094165b94fcbb6366f5be6cd2cb7f1f82530e2a65ab95e6', // before RED was stated per slice
   ],
 };
 

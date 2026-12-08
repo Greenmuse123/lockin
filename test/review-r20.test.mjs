@@ -99,7 +99,9 @@ test('R20-5: init --upgrade replaces an unchanged 03-slice contract from before 
   const current = read(dir, rel).replace(/\r\n/g, '\n');
   const note = " (on Windows, a `.cmd`/`.bat` command other than an npm shim can only run through `cmd.exe`, with restricted arguments: see lockin's SECURITY.md)";
   assert.ok(current.includes(note));
-  write(dir, rel, current.replace(note, ''));
+  const red = 'The slice must record a failing (RED) run before its first passing one, and every command must pass on GREEN.';
+  const before = current.replace(note, '').replace(red, 'Each must fail before the slice is built and pass after.'); // R91: the contract wording that version shipped
+  write(dir, rel, before);
   const r = await cli(dir, ['init', '--upgrade']);
   assert.equal(r.code, 0, r.err);
   assert.equal(read(dir, rel).replace(/\r\n/g, '\n'), current);

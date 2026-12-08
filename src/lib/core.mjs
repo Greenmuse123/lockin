@@ -816,9 +816,11 @@ export function listItems(text) {
 
 export const PLACEHOLDER = /\b(TBD|TODO|FIXME|XXX)\b|\bOPEN:/;
 
+/** A line with emphasis underscores at word edges removed ("_TODO_" shows TODO; "TODO_COUNT" stays one word). */
+const edgeUnderscores = (s) => s.replace(/(^|[^\p{L}\p{N}_])_+/gu, '$1 ').replace(/_+(?=[^\p{L}\p{N}_]|$)/gu, ' ');
+
 export function placeholders(text) {
-  return text
-    .split('\n')
+  return splitLines(text)
     .map((line, i) => ({ line: i + 1, text: line }))
-    .filter((l) => PLACEHOLDER.test(l.text));
+    .filter((l) => PLACEHOLDER.test(l.text) || PLACEHOLDER.test(edgeUnderscores(l.text)));
 }

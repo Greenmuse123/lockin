@@ -10,7 +10,7 @@ inputs:
 
 ## Rules
 - The first slice is the thinnest path that proves the architecture works.
-- `verify` is a list of **argv arrays**, run with no shell (on Windows, a `.cmd`/`.bat` command other than an npm shim can only run through `cmd.exe`, with restricted arguments: see lockin's SECURITY.md): `["node","--test","test/reset.test.mjs"]`, `["npx","vitest","run","reset"]`. Each must fail before the slice is built and pass after.
+- `verify` is a list of **argv arrays**, run with no shell (on Windows, a `.cmd`/`.bat` command other than an npm shim can only run through `cmd.exe`, with restricted arguments: see lockin's SECURITY.md): `["node","--test","test/reset.test.mjs"]`, `["npx","vitest","run","reset"]`. The slice must record a failing (RED) run before its first passing one, and every command must pass on GREEN.
 - `blocked_by` names slices that must land first. No cycles. Slices with no blocker between them can be built in parallel.
 - `files` lists what the slice may touch, so parallel slices never overlap.
 
