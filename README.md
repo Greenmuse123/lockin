@@ -32,7 +32,7 @@ lockin is not affiliated with or endorsed by any of them. See [DOCTRINE.md](DOCT
 
 ```bash
 cd your-repo
-npx github:OWNER/lockin init                      # installs AGENTS.md + factory/ (never overwrites your files)
+npx github:Greenmuse123/lockin init                      # installs AGENTS.md + factory/ (never overwrites your files)
 node factory/lockin.mjs doctor                    # checks node, config, models on PATH, hooks
 node factory/lockin.mjs hooks install             # git pre-commit (check --staged) + Claude Code guard hooks
 node factory/lockin.mjs doctor --smoke            # optional: pings each configured model for real
@@ -59,12 +59,12 @@ node factory/lockin.mjs approve                   # after the grill, and after t
 
 | How | Command | You get |
 |---|---|---|
-| Into a repo (any harness) | `npx github:OWNER/lockin init` | `AGENTS.md`, `factory/` with the vendored CLI, `CLAUDE.md` import |
-| Claude Code plugin | `/plugin marketplace add OWNER/lockin` then `/plugin install lockin@lockin` | the 5 skills, the guard hook, and the session brief, in every project |
-| Skills only (Codex, Cursor, Gemini, others) | `npx skills add OWNER/lockin` | the 5 skills in `skills/*/SKILL.md` |
-| Offline | `git clone https://github.com/OWNER/lockin && node lockin/bin/lockin.mjs init --dir your-repo` | same as the first |
+| Into a repo (any harness) | `npx github:Greenmuse123/lockin init` | `AGENTS.md`, `factory/` with the vendored CLI, `CLAUDE.md` import |
+| Claude Code plugin | `/plugin marketplace add Greenmuse123/lockin` then `/plugin install lockin@lockin` | the 5 skills, the guard hook, and the session brief, in every project |
+| Skills only (Codex, Cursor, Gemini, others) | `npx skills add Greenmuse123/lockin` | the 5 skills in `skills/*/SKILL.md` |
+| Offline | `git clone https://github.com/Greenmuse123/lockin && node lockin/bin/lockin.mjs init --dir your-repo` | same as the first |
 
-Add `--gemini` to `init` to write a `GEMINI.md` import, and `--ci` to add `.github/workflows/lockin.yml`, which runs every check on each push and pull request. Upgrade the vendored CLI later with `npx github:OWNER/lockin init --upgrade` (the vendored copy can run everything except `init`).
+Add `--gemini` to `init` to write a `GEMINI.md` import, and `--ci` to add `.github/workflows/lockin.yml`, which runs every check on each push and pull request. Upgrade the vendored CLI later with `npx github:Greenmuse123/lockin init --upgrade` (the vendored copy can run everything except `init`).
 
 ---
 

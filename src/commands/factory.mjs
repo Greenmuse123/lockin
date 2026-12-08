@@ -97,6 +97,9 @@ const GENERATED_BEFORE = {
     '5e64e971bdd3ee49c80b25d195be190223a9d8c770365b4181d983ac4a65b727',
     '86f437da7ae2a66cb094165b94fcbb6366f5be6cd2cb7f1f82530e2a65ab95e6', // before RED was stated per slice
   ],
+  'factory/lockin.mjs': [
+    '7005c0bd03b1dda12cb052fb65d39acd7aacd3e7e4fecf0721f3a1bb620466df', // before the package owner was named
+  ],
 };
 
 // The one change a customized copy must still pick up.
@@ -152,7 +155,7 @@ export async function init({ flags, io }) {
   if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) throw new LockinError(`not a directory: ${target}`, 'E_USAGE');
   if (!fs.existsSync(path.join(PKG_ROOT, 'template'))) {
     // The copy vendored into factory/tool carries no templates; install and upgrade come from the package.
-    throw new LockinError('init runs from the lockin package, not from the vendored copy', 'E_USAGE', 'npx github:OWNER/lockin init <same flags>');
+    throw new LockinError('init runs from the lockin package, not from the vendored copy', 'E_USAGE', 'npx github:Greenmuse123/lockin init <same flags>');
   }
   const plan = planInit(target, flags);
   const report = { created: [], appended: [], updated: [], kept: [], notes: [] };

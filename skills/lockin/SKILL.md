@@ -8,7 +8,7 @@ description: Route any build, fix, or change through the lockin factory (grill, 
 You work inside a factory. The gates decide when a stage is done, not you.
 
 ## Start every session
-1. No `factory/` folder in the repo? Install it: `npx github:OWNER/lockin init`, then `node factory/lockin.mjs doctor`, and fix what it reports.
+1. No `factory/` folder in the repo? Install it: `npx github:Greenmuse123/lockin init`, then `node factory/lockin.mjs doctor`, and fix what it reports.
 2. `node factory/lockin.mjs status`. If there's no run and the user wants something built or fixed: `node factory/lockin.mjs new "<short title>"`.
 3. Load only the stage's context: `node factory/lockin.mjs context`. Don't read the whole repo "to get oriented".
 
