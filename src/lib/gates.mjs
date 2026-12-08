@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONTAINER, hasOpenLink, hasOpenTag, hasProse, inlineScan, tagParts, headings, showsText, visibleText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
+import { CONTAINER, FENCE_OPEN, hasOpenLink, hasOpenTag, hasProse, inlineScan, tagParts, headings, showsText, visibleText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -218,7 +218,7 @@ function onlyOnce(md, file, names, fail) {
     if (bare.includes('<!--') || (l.includes('<!--') && /<\/?[A-Za-z]|\]\(|\]:/.test(l))) fail(`${file}:${i + 1}: an HTML comment hides text from a reader; delete it (or quote "<!--" in a code span)`);
     else if (/&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/.test(scan.plain)) { // text outside tags and code spans, where a reference is decoded
       fail(`${file}:${i + 1}: a character reference (like "&nbsp;") shows a reader another character; type the character itself`);
-    } else if (prefix.includes('>') && /^ {0,3}(?:`{3,}|~{3,})/.test(content)) {
+    } else if (prefix.includes('>') && FENCE_OPEN.test(content)) {
       fail(`${file}:${i + 1}: a fence inside a block quote is not supported; put the example in an unquoted fence`);
     } else if (scan.openCode) {
       fail(`${file}:${i + 1}: a code span that does not close on its line is not supported; close each backtick run on its line`);

@@ -266,7 +266,9 @@ export function headings(markdown) {
     // A lazy line: no block start, and either less indented than the list item whose paragraph is open or
     // missing the quote marker of an open quoted paragraph, so it continues that paragraph (and keeps the
     // item). The restricted format refuses it (onlyOnce).
-    const starts = BLOCK_START.test(line.trimStart()) || THEMATIC.test(line.trimStart());
+    const keep = list.filter((c) => c <= lead(line)); // the containers this line stays inside
+    const rel = line.slice(keep.length ? keep[keep.length - 1] : 0).replace(/^ {0,3}/, ''); // Markdown spaces only
+    const starts = !/^ /.test(rel) && (BLOCK_START.test(rel) || THEMATIC.test(rel));
     if (!blank && para && !starts && (para.quoted ? !/^[ \t]*>/.test(line) : para.base > 0 && lead(line) < para.base)) {
       lazy.add(i);
       continue;
@@ -317,7 +319,8 @@ export function headings(markdown) {
       const depth = (q.match(/>/g) || []).length;
       const inner = rest.slice(q.length);
       const cont = para && para.quoted && para.qbase === base && depth <= para.depth; // continues the open quoted paragraph
-      if (/^[ \t]*$/.test(inner) || /^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}|~{3,})/.test(inner) || THEMATIC.test(inner)) para = null;
+      const core = inner.replace(/^(?: {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))+/, (mk) => (THEMATIC.test(inner) ? mk : '')); // its innermost block
+      if (/^[ \t]*$/.test(inner) || /^ {0,3}#{1,6}(?:[ \t]|$)/.test(core) || FENCE_OPEN.test(core) || THEMATIC.test(core) || THEMATIC.test(inner)) para = null;
       else if (/^ {4}/.test(inner) && !cont) { indented.add(i); para = null; }
       else if (!cont) para = { quoted: true, depth, qbase: base }; // a lazy line keeps the paragraph's own depth
       continue;
@@ -332,12 +335,12 @@ export function headings(markdown) {
       continue;
     }
     const h = lines[i].match(/^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/);
-    if (h) {
+    if (h && base === 0) { // a heading inside a list item is that item's, never a document section
       out.push({ level: h[1].length, name: (h[2] || '').trim(), line: i, end: i });
       para = null;
       continue;
     }
-    if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(rest)) { para = null; continue; } // a level 3-6 heading ends a paragraph too
+    if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(rest) || THEMATIC.test(rest)) { para = null; continue; } // any heading or rule ("- ***") ends a paragraph
     if (blank || (under && under[1][0] === '-')) para = null; // a lone "=" with nothing to underline is text
     else if (para && para.base === base) para.text.push(rest.trim());
     else para = { start: i, base, text: [rest.trim()] };
@@ -346,6 +349,9 @@ export function headings(markdown) {
 }
 
 /** A line that starts a block (and so never lazily continues a paragraph): a list item, heading, quote or fence. */
+/** A fence opener: three or more "~", or three or more backticks with no backtick later on the line. */
+export const FENCE_OPEN = /^ {0,3}(?:~{3,}|`{3,}(?![^`]*`))/;
+
 const BLOCK_START = /^(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|#{1,6}(?:[ \t]|$)|>|`{3,}(?![^`]*`)|~{3,})/;
 
 /** Line endings normalized (CRLF and a bare CR are each one line break), the same for every reader. */
@@ -653,6 +659,13 @@ export function listLines(text) {
 }
 
 /** Bullet or numbered list items in a block of markdown. */
+/** The content column of a list item line, as headings() reads it: 1-4 spaces of padding, else one column. */
+function itemContentColumn(x) {
+  const m = x.match(/^( {0,3})([-*+]|\d{1,9}[.)])( *)/);
+  const empty = /^[ \t]*$/.test(x.slice(m[0].length));
+  return m[1].length + m[2].length + (!empty && m[3].length >= 1 && m[3].length <= 4 ? m[3].length : 1);
+}
+
 export function listItems(text) {
   if (!text) return [];
   // ctx: 'none' after a blank line, 'list' inside a list, 'para' inside a paragraph. In a paragraph an empty
@@ -666,13 +679,17 @@ export function listItems(text) {
       const x = expandTabs(l);
       const inItem = (ctx === 'list' || ctx === 'gap') && x.match(/^ */)[0].length >= itemCol; // indented to the item's text: its own content
       if (!inItem && (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(x) || THEMATIC.test(x))) { ctx = 'none'; return null; } // a heading or rule ends a paragraph and a list
-      if (inItem) { ctx = 'list'; return null; }
+      if (inItem) {
+        ctx = 'list';
+        const nested = listItemText(x.slice(itemCol)); // a nested item is a decision too
+        return nested && !THEMATIC.test(x.slice(itemCol)) ? nested : null;
+      }
       if (containerCode(l)) return null; // indented code (in a container too) is not an item
       const item = listItemText(l); // every character, a pasted line separator too
       const m = expandTabs(l).match(/^ {0,3}(?:[-*+]|(\d{1,9})[.)])/);
       if (item !== null && ctx === 'para' && (item === '' || (m && m[1] !== undefined && parseInt(m[1], 10) !== 1))) return null;
-      if (item !== null) { ctx = 'list'; itemCol = x.length - x.replace(/^ {0,3}(?:[-*+]|\d{1,9}[.)])( {1,4}(?! )| ?)/, '').length; }
-      else if (ctx !== 'list') ctx = 'para';
+      if (item !== null) { ctx = 'list'; itemCol = itemContentColumn(x); }
+      else ctx = 'para'; // outdented prose is a new paragraph (a lazy continuation is refused by the gate)
       return item;
     })
     .filter(Boolean)
