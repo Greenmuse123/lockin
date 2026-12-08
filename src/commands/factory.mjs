@@ -352,8 +352,9 @@ export async function doctor({ flags, io }) {
     add(fs.existsSync(path.join(root, 'AGENTS.md')) ? 'ok' : 'fail', 'AGENTS.md present', 'lockin init');
     const pre = gitHooksDir(root);
     const hook = pre && readText(path.join(pre, 'pre-commit'));
-    const hookOk = Boolean(hook) && runsLockinCheck(hook) && hookRunnable(path.join(pre, 'pre-commit'));
-    const hookNote = !hook ? '' : !hookRunnable(path.join(pre, 'pre-commit')) ? ' (the hook file is not executable, so git skips it)' : hook !== PRE_COMMIT ? (hookOk ? ' (from your own hook)' : ' (your own hook; unverified: no unconditional top-level line runs it)') : '';
+    const top = pre && otherGitTop(root);
+    const hookOk = !top && Boolean(hook) && runsLockinCheck(hook) && hookRunnable(path.join(pre, 'pre-commit'));
+    const hookNote = top ? ` (git runs it at ${top}, so it checks that folder's factory, not this one)` : !hook ? '' : !hookRunnable(path.join(pre, 'pre-commit')) ? ' (the hook file is not executable, so git skips it)' : hook !== PRE_COMMIT ? (hookOk ? ' (from your own hook)' : ' (your own hook; unverified: no unconditional top-level line runs it)') : '';
     add(hookOk ? 'ok' : 'warn', `git pre-commit runs lockin check${hookNote}`, `${CLI} hooks install --git`);
     const settings = readJson(path.join(root, '.claude', 'settings.json'));
     add(hasHook(settings, 'PreToolUse', GUARD_HOOK, GUARD_MATCHER) ? 'ok' : 'warn', 'Claude Code guard hook installed as lockin writes it (matcher, onFailure: block; needs Claude Code 2.1.295+)', `${CLI} hooks install --claude (repairs an edited entry; or install the lockin plugin)`);
@@ -405,6 +406,20 @@ function gitHooksDir(root) {
   }
 }
 
+/**
+ * The repository's top folder when it is not this factory's root, else null. git runs a hook from the top
+ * of the working tree, so there `factory/lockin.mjs` names the top's factory, not this one.
+ */
+function otherGitTop(root) {
+  try {
+    const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    const same = fs.realpathSync.native(path.resolve(top)) === fs.realpathSync.native(root);
+    return same ? null : path.resolve(top);
+  } catch {
+    return null;
+  }
+}
+
 const PRE_COMMIT = `#!/bin/sh
 # lockin: every commit must pass the factory checks (built-in + learned).
 exec node factory/lockin.mjs check --staged
@@ -432,7 +447,7 @@ const CONTROL = new Set(['if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'wh
   // zsh changes options (errexit included) with its own builtins, which are not followed here.
   'setopt', 'unsetopt', 'emulate',
   // A changed folder changes which factory a relative `factory/lockin.mjs` checks.
-  'cd', 'pushd', 'popd']);
+  'cd', 'chdir', 'pushd', 'popd']);
 // An exit status the shell reports as a failure: 1 to 255 (`exit 256` is 0).
 const FAILURE = /^([1-9]|[1-9]\d|1\d\d|2[0-4]\d|25[0-5])$/;
 // `set -o` names whose effect on running the hook is known; `+o` may also switch noexec off.
@@ -644,8 +659,12 @@ export async function hooks({ args, flags, io }) {
   let code = 0;
   if (flags.git || both) {
     const dir = gitHooksDir(root);
+    const top = dir && otherGitTop(root);
     if (!dir) { io.err('git: not a git repository; skipped'); code = 1; }
-    else {
+    else if (top) {
+      io.err(`git: this factory is not at the top of its repository (${top}); git runs hooks there, where factory/lockin.mjs is another factory; skipped`);
+      code = 1;
+    } else {
       const file = path.join(dir, 'pre-commit');
       const existing = readText(file);
       const ours = existing === null || existing === PRE_COMMIT || OLD_PRE_COMMITS.includes(existing.replace(/\r\n/g, '\n'));
@@ -781,7 +800,8 @@ function shellWords(cmd, powershell = false, depth = 0) {
     else if (c === '>' || c === '<') {
       // A redirection's target belongs to the command that redirects (`pwsh -Command x > out.txt`: the
       // outer shell opens out.txt), so it is marked and never taken into a nested script. `>&1` is no
-      // command separator.
+      // command separator. A stream number written against it (`2>`) is part of the operator, not a word.
+      if (has && /^\d+$/.test(w) && !/['"\s]/.test(cmd[i - 1] ?? ' ')) { w = ''; has = false; }
       end();
       if (cmd[i + 1] === '&') i++;
       if (cmd[i + 1] === c) i++;
@@ -801,6 +821,8 @@ function shellWords(cmd, powershell = false, depth = 0) {
   const scripts = new Set();
   if (depth < 4) {
     for (let k = 0; k < words.length; k++) {
+      // The next word of this command that is not an outer redirection's target: an option's value.
+      const after = (n) => { let m = n + 1; while (m < words.length && cmdOf[m] === cmdOf[k] && redirTargets.has(m)) m++; return m; };
       const name = path.basename(words[k].replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '');
       if (/^(sh|bash|dash|ksh|zsh)$/.test(name)) {
         let j = k + 1;
@@ -809,11 +831,11 @@ function shellWords(cmd, powershell = false, depth = 0) {
         for (; j < words.length && cmdOf[j] === cmdOf[k] && (redirTargets.has(j) || /^[-+][A-Za-z-]/.test(words[j])); j++) {
           if (redirTargets.has(j)) continue;
           const opt = words[j];
-          if (opt === '--') { j++; break; }
-          if (/^--(rcfile|init-file)$/.test(opt)) { j++; continue; } // these take a file name
+          if (opt === '--') { j = after(j); break; }
+          if (/^--(rcfile|init-file)$/.test(opt)) { j = after(j); continue; } // these take a file name
           if (/^--/.test(opt)) continue; // other long options (--norc, --login) take no operand
           if (opt.slice(1).includes('c')) script = true;
-          if (/^[-+][A-Za-z]*o$/.test(opt) || /^[-+][A-Za-z]*O$/.test(opt)) j++; // -o name, -O shopt
+          if (/^[-+][A-Za-z]*o$/.test(opt) || /^[-+][A-Za-z]*O$/.test(opt)) j = after(j); // -o name, -O shopt
         }
         if (script && j < words.length && cmdOf[j] === cmdOf[k]) { scripts.add(j); nested.push(...shellWords(words[j], false, depth + 1)); }
       } else if (/^(pwsh|powershell)$/.test(name)) {
@@ -835,17 +857,18 @@ function shellWords(cmd, powershell = false, depth = 0) {
             const inner = shellWords(rest.join(' '), true, depth + 1);
             const win = process.platform === 'win32';
             const rebase = (x) => {
-              if (remotePath(x) || /^~/.test(x)) return x;
-              if (win && path.isAbsolute(x) && !/^[a-z]:/i.test(plainSpelling(x))) return /^[a-z]:/i.test(wd) ? path.resolve(wd, x) : x;
-              if (path.isAbsolute(x)) return x;
-              // POSIX resolves `..` after the links before it, so the text keeps its components.
-              return win ? path.join(wd, x) : `${wd.replace(/\/+$/, '')}/${x}`;
+              if (remotePath(x) || /^~/.test(x)) return [x];
+              if (win && path.isAbsolute(x) && !/^[a-z]:/i.test(plainSpelling(x))) return [/^[a-z]:/i.test(wd) ? path.resolve(wd, x) : x];
+              if (path.isAbsolute(x)) return [x];
+              // A native program resolves `..` after the links before it (the text keeps its components);
+              // a PowerShell cmdlet resolves it against its logical location (as text). Both are checked.
+              return win ? [path.join(wd, x)] : [`${wd.replace(/\/+$/, '')}/${x}`, path.join(wd, x)];
             };
-            nested.push(...(wd === null ? inner : inner.map(rebase)));
+            nested.push(...(wd === null ? inner : inner.flatMap(rebase)));
             break;
           }
-          if (/^-(workingdirectory|wd)$/i.test(words[j])) wd = words[j + 1] ?? null;
-          if (valued.test(words[j])) j++;
+          if (/^-(workingdirectory|wd)$/i.test(words[j])) wd = words[after(j)] ?? null;
+          if (valued.test(words[j])) j = after(j);
         }
       }
     }

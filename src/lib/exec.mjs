@@ -142,7 +142,8 @@ function bounded(buf) {
  */
 export function runArgv(argv, { cwd = process.cwd(), input = null, timeoutSec = 600, env = process.env, tee = null } = {}) {
   const plan = planSpawn(argv, env, cwd);
-  return new Promise((resolve) => {
+  return new Promise((resolve0) => {
+    const posix = process.platform !== 'win32';
     const child = spawn(plan.file, plan.args, {
       cwd,
       env,
@@ -150,14 +151,33 @@ export function runArgv(argv, { cwd = process.cwd(), input = null, timeoutSec = 
       windowsVerbatimArguments: plan.verbatim,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
+      // On POSIX the child leads its own process group, so the timeout reaches the workers it starts.
+      detached: posix,
     });
+    let settled = false;
+    const resolve = (v) => { if (!settled) { settled = true; resolve0(v); } };
     const out = [];
     const err = [];
     let timedOut = false;
+    const signal = (sig) => {
+      try {
+        if (posix && child.pid) process.kill(-child.pid, sig);
+        else child.kill(sig);
+      } catch { /* already gone */ }
+    };
+    // A worker that outlives the child can keep its output pipes open: after the grace period the run
+    // ends anyway, with what was read so far.
+    const finish = () => {
+      child.stdout.destroy();
+      child.stderr.destroy();
+      const full = Buffer.concat(out);
+      resolve({ code: 124, stdout: bounded(full), stderr: bounded(Buffer.concat(err)), timedOut, display: plan.display, fullStdout: full.toString('utf8') });
+    };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 3000).unref();
+      signal('SIGTERM');
+      setTimeout(() => signal('SIGKILL'), 3000).unref();
+      setTimeout(finish, 5000).unref();
     }, timeoutSec * 1000);
     child.stdout.on('data', (d) => { out.push(d); if (tee) tee.stdout.write(d); });
     child.stderr.on('data', (d) => { err.push(d); if (tee) tee.stderr.write(d); });

@@ -20,7 +20,7 @@ You work inside a factory. The gates decide when a stage is done, not you.
 | 04-build | lockin-build |
 | 05-prove, 06-ship, 07-retro | lockin-prove |
 
-After the stage's artifact exists: `node factory/lockin.mjs gate`. If it fails, fix exactly what it names and run it again. Exit code 3 means a human must run `approve` in their own terminal. Tell them, and stop. Never run `approve` yourself, and never ask to.
+After the stage's artifact exists: `node factory/lockin.mjs gate` (at 05-prove the orchestrator runs it after `dispatch verifier` returns; a dispatched verifier stops at its verdict). If it fails, fix exactly what it names and run it again. Exit code 3 means a human must run `approve` in their own terminal. Tell them, and stop. Never run `approve` yourself, and never ask to.
 
 ## Multi-model
 `node factory/lockin.mjs dispatch <role>` sends the stage's scoped context to the model configured for that role in `factory/config.json`. Use it to put the verifier on a different model from the builder. A same-model verifier is refused.
