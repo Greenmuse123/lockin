@@ -410,8 +410,10 @@ function gitHooksSpelling(root) {
 }
 
 /**
- * Why git cannot reach its hooks folder, or null. On POSIX `..` is applied to the folder before it, so a
- * missing folder on the way (`gone/../hooks`) stops git, while the same text collapses to a real folder.
+ * Why git cannot reach its hooks folder, or null. On POSIX `..` is applied to the entry before it, so a
+ * missing folder or a regular file on the way (`gone/../hooks`, `README.md/../hooks`) stops git, while the
+ * same text collapses to a real folder. Each prefix ending in `..` is opened exactly as spelled (the file
+ * system, not path text, applies the `..`), as git's open() will.
  */
 function hooksPathProblem(root) {
   const out = gitHooksSpelling(root);
@@ -419,9 +421,14 @@ function hooksPathProblem(root) {
   const parts = out.split('/');
   for (let i = 1; i < parts.length; i++) {
     if (parts[i] !== '..') continue;
-    const before = parts.slice(0, i).join('/');
-    const at = path.isAbsolute(out) ? before || '/' : `${root}/${before}`;
-    if (!fs.existsSync(at)) return `git's hooks path "${out}" passes through ${at}, which does not exist, so git can never run a hook there`;
+    const spelled = parts.slice(0, i + 1).join('/');
+    const at = path.isAbsolute(out) ? spelled : `${root}/${spelled}`;
+    try {
+      fs.statSync(at); // string concatenation above: no normalization, so the kernel walks every entry
+    } catch (e) {
+      const why = e.code === 'ENOTDIR' ? 'is not a folder' : 'does not exist';
+      return `git's hooks path "${out}" passes through ${parts.slice(0, i).join('/') || '/'}, which ${why}, so git can never run a hook there`;
+    }
   }
   return null;
 }

@@ -58,10 +58,10 @@ export async function dispatch({ args, flags, io }) {
   // never touched the code): a builder that is interrupted, and never reaches the record below, has still
   // touched the code, and independence holds against it.
   const env = scrubEnv(io.env);
-  planSpawn(argv, env, root);
+  const plan = planSpawn(argv, env, root); // looked up once: what was checked is what is launched
   const attempt = sha256(`${process.pid}:${Date.now()}:${Math.random()}`).slice(0, 16);
   run.log({ type: 'dispatch_start', attempt, stage: run.stageId, role, adapter: adapterName, model: adapter.model, slice: flags.slice || null });
-  const r = await runArgv(argv, { cwd: root, input: prompt, timeoutSec: cfg.dispatchTimeoutSec, env, tee: { stdout: io.stdout, stderr: io.stderr } });
+  const r = await runArgv(argv, { cwd: root, input: prompt, timeoutSec: cfg.dispatchTimeoutSec, env, plan, tee: { stdout: io.stdout, stderr: io.stderr } });
   if (r.spawnFailed) {
     // The OS never started the adapter: it read nothing and wrote nothing, so it is not a builder.
     run.log({ type: 'dispatch_failed', attempt, stage: run.stageId, role, model: adapter.model, reason: r.stderr });

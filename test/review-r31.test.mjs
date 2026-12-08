@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openRun } from '../src/lib/factory.mjs';
 import { runArgv } from '../src/lib/exec.mjs';
 import {
-  APPROVE_ENV, GRILL, SPEC, TEST_SRC, advanceTo, cleanupRunner, cli, gone, read, repo, runDir, tmpDir, workerPid, workerRunner, write,
+  APPROVE_ENV, GRILL, SPEC, TEST_SRC, advanceTo, before31, cleanupRunner, cli, gone, read, repo, runDir, tmpDir, workerPid, workerRunner, write,
 } from './helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -89,8 +89,19 @@ test('R31-3: a hooks path through a missing folder is refused by install and doc
 });
 
 test('R31-4: the whole single-adapter verifier prompt and the docs say independence is off', async () => {
-  for (const f of ['skills/lockin-prove/SKILL.md', 'skills/lockin/SKILL.md', 'README.md']) {
-    assert.match(fs.readFileSync(path.join(ROOT, f), 'utf8'), /(unless|with) `independence` (is )?off/, f);
+  // Each corrected passage on its own: another qualified sentence in the same file must not mask it.
+  const doc = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+  const line = (f, re) => doc(f).split('\n').filter((l) => re.test(l));
+  const passages = [
+    ['skills/lockin-prove/SKILL.md', /dispatch verifier` on a different model/, /with `independence` off, a single adapter, it may be the same model/],
+    ['skills/lockin/SKILL.md', /quick-lane run/, /the verifier \(independent unless `independence` is off\)/],
+    ['README.md', /^\| \*\*05-prove\*\*/, /differs from the builder's\*\* \(unless `independence` is off/],
+    ['README.md', /^It skips 01-grill/, /the verifier \(independent unless `independence` is off\)/],
+  ];
+  for (const [f, where, says] of passages) {
+    const found = line(f, where);
+    assert.equal(found.length, 1, `${f}: one passage matches ${where}`);
+    assert.match(found[0], says, f);
   }
   const dir = await repo();
   await advanceTo(dir, '05-prove');
@@ -138,4 +149,27 @@ test('R31-7: many processes appending at once never crash on a lock that is bein
   const events = readLedger(ledger);
   assert.equal(events.length, 1 + N * 40);
   assert.equal(verifyChain(events).ok, true);
+});
+
+test('R31-4b: init --upgrade replaces the 05-prove contract shipped just before this one', async () => {
+  const dir = await repo();
+  const rel = 'factory/stages/05-prove/CONTEXT.md';
+  const current = fs.readFileSync(path.join(ROOT, 'template', rel), 'utf8');
+  const previous = before31(current);
+  assert.notEqual(previous, current, 'the previous opening is reconstructed');
+  write(dir, rel, previous);
+  assert.equal((await cli(dir, ['init', '--upgrade'])).code, 0);
+  assert.equal(read(dir, rel), current);
+});
+
+test('R31-8: a Windows lock that is always denied reports access, not another process', async () => {
+  const { _lock, appendEvent } = await import(pathToFileURL(path.join(ROOT, 'src', 'lib', 'ledger.mjs')).href);
+  const saved = { ..._lock };
+  Object.assign(_lock, { timeoutMs: 200, win32: true, create: () => { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); } });
+  try {
+    const ledger = path.join(tmpDir(), 'ledger.ndjson');
+    assert.throws(() => appendEvent(ledger, { type: 'note' }), (e) => e.code === 'E_LEDGER_ACCESS' && /access denied/.test(e.message) && !/another lockin process/.test(e.message));
+  } finally {
+    Object.assign(_lock, saved);
+  }
 });

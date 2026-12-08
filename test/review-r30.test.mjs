@@ -54,7 +54,9 @@ test('R30-1: an interrupted verify records nothing and starts no further slice',
 test('R30-2: a second Ctrl-C kills the groups at once, even after the runner closed', { skip: POSIX_ONLY }, async () => {
   const dir = tmpDir();
   workerRunner(dir, "{ stdio: 'ignore' }", { stubborn: true });
-  write(dir, 'lockin-run.mjs', `import { runArgv } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src', 'lib', 'exec.mjs')).href)};
+  // A long grace period: only the second signal can end this run within the time allowed below.
+  write(dir, 'lockin-run.mjs', `import { _shutdown, runArgv } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src', 'lib', 'exec.mjs')).href)};
+_shutdown.graceMs = 20000;
 await runArgv(['node', 'runner.mjs'], { cwd: process.cwd(), timeoutSec: 60 });`);
   const p = spawn(process.execPath, ['lockin-run.mjs'], { cwd: dir, stdio: 'ignore' });
   const exited = new Promise((r) => p.on('exit', (c, s) => r(c ?? s)));
@@ -66,10 +68,10 @@ await runArgv(['node', 'runner.mjs'], { cwd: process.cwd(), timeoutSec: 60 });`)
     p.kill('SIGINT'); // forwarded: the runner exits, the worker acknowledges and keeps going
     for (const t = Date.now(); !fs.existsSync(path.join(dir, 'worker.ack')); await sleep(50)) if (Date.now() - t > 5000) throw new Error('the first signal never reached the worker');
     assert.equal(await gone(runner), true, 'the runner exited on the first signal');
-    assert.equal(await workerStopped(dir), false, 'the worker is still going');
+    assert.doesNotThrow(() => process.kill(worker, 0), 'the worker is still going');
     const t = Date.now();
     p.kill('SIGINT');
-    assert.equal(await Promise.race([exited, deadline(10000)]), 130);
+    assert.equal(await Promise.race([exited, deadline(5000)]), 130, 'ended by the second signal, long before the 20 s grace period');
     assert.ok(Date.now() - t < 1200, `the second signal acted at once (${Date.now() - t} ms)`);
     assert.equal(await workerStopped(dir), true, 'the worker was killed');
   } finally {

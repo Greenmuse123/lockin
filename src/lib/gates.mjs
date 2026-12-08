@@ -127,6 +127,15 @@ export function lockedSlices(run) {
   return { slices: loaded.slices, hash: loaded.hash };
 }
 
+/**
+ * Whether a verify record is RED evidence: it failed, and every command in it started. Records written
+ * since lockin knew launch failures say so (`started: true`); an older failing record with an exit 127 may
+ * be a command the OS never started, so it is not evidence that a test ran.
+ */
+export function isRed(e) {
+  return e.type === 'verify' && !e.ok && (e.started === true || !(e.results || []).some((r) => r.code === 127));
+}
+
 export async function runSliceVerify(root, cfg, slice) {
   const results = [];
   // Verify commands run as top-level processes, even when lockin itself runs under a test runner, and
@@ -229,10 +238,10 @@ const VALIDATORS = {
     if (locked.error) return fail(locked.error);
     for (const s of locked.slices) {
       const ev = run.evidence('04-build').filter((e) => e.type === 'verify' && e.slice === s.id && e.slicesHash === locked.hash);
-      const firstRed = ev.findIndex((e) => !e.ok);
+      const firstRed = ev.findIndex(isRed);
       const firstGreen = ev.findIndex((e) => e.ok);
       if (firstGreen === -1) fail(`slice "${s.id}": no passing verify recorded (lockin verify --slice ${s.id})`);
-      else if (firstRed === -1 || firstRed > firstGreen) fail(`slice "${s.id}": no failing (RED) verify recorded before the first GREEN; write the failing test first`);
+      else if (firstRed === -1 || firstRed > firstGreen) fail(`slice "${s.id}": no failing (RED) verify recorded before the first GREEN; write the failing test first (a failure recorded before lockin told launch failures apart, with exit 127, may be a command that never started and does not count: run lockin rewind 03-slice, pass that gate, then verify RED before GREEN)`);
     }
     if (ctx.failures.length) return;
     for (const s of orderSlices(locked.slices)) {

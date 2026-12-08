@@ -52,7 +52,7 @@ export function assertChain(file) {
 }
 
 /** How long an append waits for another process's lock (tests shorten it). */
-export const _lock = { timeoutMs: 15000 };
+export const _lock = { timeoutMs: 15000, win32: process.platform === 'win32', create: (p) => fs.closeSync(fs.openSync(p, 'wx')) };
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
@@ -63,11 +63,14 @@ function withLock(file, fn) {
   const deadline = Date.now() + _lock.timeoutMs;
   for (;;) {
     try {
-      fs.closeSync(fs.openSync(lock, 'wx'));
+      _lock.create(lock);
       break;
     } catch (e) {
       // On Windows a lock its owner is deleting cannot be opened yet (EPERM/EACCES): that is contention too.
-      if (e.code !== 'EEXIST' && !(process.platform === 'win32' && (e.code === 'EPERM' || e.code === 'EACCES'))) throw e;
+      const denied = _lock.win32 && (e.code === 'EPERM' || e.code === 'EACCES');
+      if (e.code !== 'EEXIST' && !denied) throw e;
+      // Denied and no lock file there: nobody holds it, the folder refuses it. Say that, not "locked".
+      if (denied && Date.now() > deadline && !fs.existsSync(lock)) throw new LockinError(`cannot create the ledger lock ${lock}: ${e.code} (access denied)`, 'E_LEDGER_ACCESS', `check that you may create files in ${path.dirname(lock)}`);
       // Never break a lock automatically: its owner may only be suspended or slow, and two writers
       // would then chain onto the same predecessor. A lock left by a crash is removed by a person.
       if (Date.now() > deadline) throw new LockinError(`ledger is locked by another lockin process: ${lock}`, 'E_LEDGER_LOCKED', `wait for it; if no lockin process is running (a crash left it), delete ${lock}`);

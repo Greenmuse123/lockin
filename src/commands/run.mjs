@@ -5,7 +5,7 @@ import { LockinError, findRoot, requireRoot, sha256, writeText } from '../lib/co
 import { HASH_FORMAT, STAGES, assertNoDrift, createRun, listRuns, loadConfig, openRun, stageById, stagesFor } from '../lib/factory.mjs';
 import { readLedger } from '../lib/ledger.mjs';
 import {
-  approvalFor, artifactHash, lockedSlices, orderSlices, runSliceVerify, validateStage,
+  approvalFor, artifactHash, isRed, lockedSlices, orderSlices, runSliceVerify, validateStage,
 } from '../lib/gates.mjs';
 import { treeFingerprint } from '../lib/fingerprint.mjs';
 import { checkFiles } from '../lib/checks.mjs';
@@ -128,7 +128,7 @@ export async function status({ flags, io }) {
     if (!locked.error) {
       for (const s of orderSlices(locked.slices)) {
         const ev = run.evidence('04-build').filter((e) => e.type === 'verify' && e.slice === s.id && e.slicesHash === locked.hash);
-        const mark = ev.some((e) => e.ok) ? (ev.findIndex((e) => !e.ok) > -1 && ev.findIndex((e) => !e.ok) < ev.findIndex((e) => e.ok) ? 'RED->GREEN' : 'GREEN (no RED first)') : ev.length ? 'RED' : 'todo';
+        const mark = ev.some((e) => e.ok) ? (ev.findIndex(isRed) > -1 && ev.findIndex(isRed) < ev.findIndex((e) => e.ok) ? 'RED->GREEN' : 'GREEN (no RED first)') : ev.length ? 'RED' : 'todo';
         io.out(`  slice ${s.id.padEnd(28)} ${mark}`);
       }
     }
@@ -227,7 +227,7 @@ export async function verify({ flags, io }) {
       allOk = false;
       continue;
     }
-    run.log({ type: 'verify', slice: s.id, ok: r.ok, slicesHash: locked.hash, results: r.results.map((x) => ({ argv: x.argv, code: x.code })) });
+    run.log({ type: 'verify', slice: s.id, ok: r.ok, started: true, slicesHash: locked.hash, results: r.results.map((x) => ({ argv: x.argv, code: x.code })) });
     printResults(io, `slice ${s.id}`, r);
     allOk = allOk && r.ok;
   }

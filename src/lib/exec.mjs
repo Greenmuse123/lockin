@@ -143,7 +143,8 @@ function bounded(buf) {
 // and no new command starts; a second signal kills the groups at once.
 const running = new Set();
 const EXIT_SIGNALS = { SIGINT: 2, SIGTERM: 15, SIGHUP: 1 };
-const SHUTDOWN_GRACE_MS = 2000;
+/** How long the first signal waits before killing what is left (tests lengthen it). */
+export const _shutdown = { graceMs: 2000 };
 let stopping = null; // { status, groups } once a signal arrived
 const killGroups = (groups, s) => { for (const pid of groups) { try { process.kill(-pid, s); } catch { /* already gone */ } } };
 function forward(sig) {
@@ -155,7 +156,7 @@ function forward(sig) {
   // Whatever else ends the process meanwhile, it ends as interrupted.
   process.on('exit', () => { process.exitCode = stopping.status; });
   killGroups(stopping.groups, sig);
-  setTimeout(() => { killGroups(stopping.groups, 'SIGKILL'); process.exit(stopping.status); }, SHUTDOWN_GRACE_MS);
+  setTimeout(() => { killGroups(stopping.groups, 'SIGKILL'); process.exit(stopping.status); }, _shutdown.graceMs);
 }
 function track(pid) {
   if (!running.size) for (const sig of Object.keys(EXIT_SIGNALS)) process.on(sig, forward);
@@ -171,10 +172,11 @@ export const shuttingDown = () => Boolean(stopping);
 
 /**
  * Run argv. Resolves { code, stdout, stderr, timedOut, fullStdout } with bounded stdout/stderr.
- * `tee` streams child output to the given writable streams as it arrives.
+ * `tee` streams child output to the given writable streams as it arrives. `plan` is a planSpawn result the
+ * caller already made (and recorded against), so the command is not looked up a second time.
  */
-export function runArgv(argv, { cwd = process.cwd(), input = null, timeoutSec = 600, env = process.env, tee = null } = {}) {
-  const plan = planSpawn(argv, env, cwd);
+export function runArgv(argv, { cwd = process.cwd(), input = null, timeoutSec = 600, env = process.env, tee = null, plan: planned = null } = {}) {
+  const plan = planned ?? planSpawn(argv, env, cwd);
   // Shutting down: start nothing, and never report back (the caller must not record anything).
   if (stopping) return new Promise(() => {});
   return new Promise((resolve0) => {
