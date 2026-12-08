@@ -22,13 +22,14 @@ test('R28-1: Ctrl-C forwards to a running command group and exits as interrupted
 await runArgv(['node', 'runner.mjs'], { cwd: process.cwd(), timeoutSec: 60 });`);
   const p = spawn(process.execPath, ['lockin-run.mjs'], { cwd: dir, stdio: 'ignore' });
   const exited = new Promise((r) => p.on('exit', (c, s) => r(c ?? s)));
-  const worker = await workerPid(dir);
+  let worker = null;
   try {
+    worker = await workerPid(dir);
     p.kill('SIGINT');
     assert.equal(await Promise.race([exited, deadline(10000)]), 130);
     assert.equal(await workerStopped(dir), true, 'the worker stopped');
   } finally {
-    killWorker(worker);
+    if (worker) killWorker(worker);
     p.kill('SIGKILL');
   }
 });
@@ -62,13 +63,14 @@ test('R28-4a: a timeout stops a worker in the command group', { skip: POSIX_ONLY
   const dir = tmpDir();
   workerRunner(dir, "{ stdio: 'ignore' }");
   const run = runArgv(['node', 'runner.mjs'], { cwd: dir, timeoutSec: 1 });
-  const worker = await workerPid(dir);
+  let worker = null;
   try {
+    worker = await workerPid(dir);
     const r = await Promise.race([run, deadline(15000)]);
     assert.equal(r.timedOut, true);
     assert.equal(await workerStopped(dir), true, 'the group signal reached the worker');
   } finally {
-    killWorker(worker);
+    if (worker) killWorker(worker);
   }
 });
 
@@ -77,15 +79,16 @@ test('R28-4b: a timeout returns 124 while a worker outside the group holds the o
   workerRunner(dir, "{ stdio: 'inherit', detached: true }");
   const t = Date.now();
   const run = runArgv(['node', 'runner.mjs'], { cwd: dir, timeoutSec: 1 });
-  const worker = await workerPid(dir);
+  let worker = null;
   try {
+    worker = await workerPid(dir);
     const r = await Promise.race([run, deadline(15000)]);
     assert.notEqual(r, 'deadline', 'runArgv never returned');
     assert.equal(r.code, 124);
     assert.ok(Date.now() - t < 10000, `returned after ${Date.now() - t} ms`);
     assert.equal(await workerStopped(dir), false, 'the pipe really was held open by a live worker');
   } finally {
-    killWorker(worker);
+    if (worker) killWorker(worker);
   }
 });
 

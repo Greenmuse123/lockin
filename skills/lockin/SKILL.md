@@ -23,7 +23,7 @@ You work inside a factory. The gates decide when a stage is done, not you.
 After the stage's artifact exists: `node factory/lockin.mjs gate` (at 05-prove the orchestrator runs it after `dispatch verifier` returns; a dispatched verifier stops at its verdict). If it fails, fix exactly what it names and run it again. Exit code 3 means a human must run `approve` in their own terminal. Tell them, and stop. Never run `approve` yourself, and never ask to.
 
 ## Multi-model
-`node factory/lockin.mjs dispatch <role>` sends the stage's scoped context to the model configured for that role in `factory/config.json`. Use it to put the verifier on a different model from the builder. A same-model verifier is refused.
+`node factory/lockin.mjs dispatch <role>` sends the stage's scoped context to the model configured for that role in `factory/config.json`. Use it to put the verifier on a different model from the builder. A same-model verifier is refused, unless `independence` is off in `factory/config.json` (as `init --adapters` with one adapter sets it).
 
 ## When the user is unhappy with something
 That's a correction. Fix it, then make sure it can't recur: `node factory/lockin.mjs learn <id> --why "<the correction>"` (see lockin-prove). A new line in AGENTS.md is the last resort.

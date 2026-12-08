@@ -41,14 +41,15 @@ test('R29-2: Ctrl-C kills a worker that catches the signal, after a bounded grac
 await runArgv(['node', 'runner.mjs'], { cwd: process.cwd(), timeoutSec: 60 });`);
   const p = spawn(process.execPath, ['lockin-run.mjs'], { cwd: dir, stdio: 'ignore' });
   const exited = new Promise((r) => p.on('exit', (c, s) => r(c ?? s)));
-  const worker = await workerPid(dir);
+  let worker = null;
   try {
+    worker = await workerPid(dir);
     await sleep(300);
     p.kill('SIGINT');
     assert.equal(await Promise.race([exited, sleep(10000).then(() => 'deadline')]), 130);
     assert.equal(await workerStopped(dir), true, 'the stubborn worker was killed');
   } finally {
-    killWorker(worker);
+    if (worker) killWorker(worker);
     p.kill('SIGKILL');
   }
 });

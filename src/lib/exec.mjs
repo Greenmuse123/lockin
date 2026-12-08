@@ -139,30 +139,35 @@ function bounded(buf) {
 // Process groups of the runs in progress (POSIX). They are not in lockin's own group, so a Ctrl-C at the
 // terminal does not reach them: lockin forwards SIGINT/SIGTERM/SIGHUP to each, waits a bounded grace period,
 // kills whatever is left of those groups (a worker may catch the signal and keep going), then exits as
-// interrupted.
+// interrupted. From the first signal on, no run resolves (nothing records a cancelled command as evidence)
+// and no new command starts; a second signal kills the groups at once.
 const running = new Set();
 const EXIT_SIGNALS = { SIGINT: 2, SIGTERM: 15, SIGHUP: 1 };
 const SHUTDOWN_GRACE_MS = 2000;
-let stopping = false;
+let stopping = null; // { status, groups } once a signal arrived
+const killGroups = (groups, s) => { for (const pid of groups) { try { process.kill(-pid, s); } catch { /* already gone */ } } };
 function forward(sig) {
-  if (stopping) return;
-  stopping = true;
-  const status = 128 + EXIT_SIGNALS[sig];
+  if (stopping) {
+    killGroups(stopping.groups, 'SIGKILL');
+    process.exit(stopping.status);
+  }
+  stopping = { status: 128 + EXIT_SIGNALS[sig], groups: [...running] };
   // Whatever else ends the process meanwhile, it ends as interrupted.
-  process.on('exit', () => { process.exitCode = status; });
-  const groups = [...running];
-  const each = (s) => { for (const pid of groups) { try { process.kill(-pid, s); } catch { /* already gone */ } } };
-  each(sig);
-  setTimeout(() => { each('SIGKILL'); process.exit(status); }, SHUTDOWN_GRACE_MS);
+  process.on('exit', () => { process.exitCode = stopping.status; });
+  killGroups(stopping.groups, sig);
+  setTimeout(() => { killGroups(stopping.groups, 'SIGKILL'); process.exit(stopping.status); }, SHUTDOWN_GRACE_MS);
 }
 function track(pid) {
   if (!running.size) for (const sig of Object.keys(EXIT_SIGNALS)) process.on(sig, forward);
   running.add(pid);
 }
 function untrack(pid) {
-  if (!running.delete(pid) || running.size) return;
+  // During shutdown the handlers stay, so a second signal still reaches `forward`.
+  if (!running.delete(pid) || running.size || stopping) return;
   for (const sig of Object.keys(EXIT_SIGNALS)) process.off(sig, forward);
 }
+/** True once lockin is shutting down after a signal. */
+export const shuttingDown = () => Boolean(stopping);
 
 /**
  * Run argv. Resolves { code, stdout, stderr, timedOut, fullStdout } with bounded stdout/stderr.
@@ -170,6 +175,8 @@ function untrack(pid) {
  */
 export function runArgv(argv, { cwd = process.cwd(), input = null, timeoutSec = 600, env = process.env, tee = null } = {}) {
   const plan = planSpawn(argv, env, cwd);
+  // Shutting down: start nothing, and never report back (the caller must not record anything).
+  if (stopping) return new Promise(() => {});
   return new Promise((resolve0) => {
     const posix = process.platform !== 'win32';
     const child = spawn(plan.file, plan.args, {
@@ -188,7 +195,7 @@ export function runArgv(argv, { cwd = process.cwd(), input = null, timeoutSec = 
       if (settled) return;
       settled = true;
       if (posix && child.pid) untrack(child.pid);
-      resolve0(v);
+      if (!stopping) resolve0(v); // an interrupted run never reports a result
     };
     const out = [];
     const err = [];

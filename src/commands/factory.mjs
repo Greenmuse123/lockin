@@ -401,7 +401,10 @@ export async function doctor({ flags, io }) {
 function gitHooksDir(root) {
   try {
     const out = execFileSync('git', ['rev-parse', '--git-path', 'hooks'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\n$/, ''); // a path may start or end with a space
-    return path.resolve(root, out);
+    // git keeps `..` in the path it reports (`shared/../hooks`), and on POSIX the file system applies it after
+    // the links before it: resolve it the way git's open() will, not as text. Windows applies `..` as text.
+    if (process.platform === 'win32' || !out.split('/').includes('..')) return path.resolve(root, out);
+    return canonicalPath(path.isAbsolute(out) ? out : `${root}/${out}`);
   } catch {
     return null;
   }

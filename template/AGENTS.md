@@ -8,7 +8,7 @@ This repo builds software through a seven-stage factory in `factory/`. Every sta
 3. **No code before the plan passes.** Questions get answered before anything gets built: the grill (and spec) on a full run, the 03-slice gate on a quick run (`status` says which lane).
 4. **Tests first, one slice at a time.** Record RED (`verify --slice <id>` fails) before GREEN.
 5. **Prove it on the real artifact.** "It compiles" and "I checked" are not evidence. `prove` is.
-6. **Never grade your own work.** The verifier is a different model from the builder.
+6. **Never grade your own work.** The verifier is a different model from the builder (unless `independence` is off, as with a single adapter: then judge the work as a stranger's).
 7. **Corrections become checks.** When you're corrected, or catch a repeat mistake, run `node factory/lockin.mjs learn <id> --why "..."` and encode it. Don't add another line here.
 8. **Human-owned, hands off:** approvals, `factory/config.json`, `factory/tool/`, run ledgers, hook settings. Never use `--no-verify` or force-push.
 

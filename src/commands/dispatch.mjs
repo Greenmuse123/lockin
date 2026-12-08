@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { LockinError, requireRoot, sha256 } from '../lib/core.mjs';
 import { assertNoDrift, builderDispatches, loadConfig, normalizeModel, openRun } from '../lib/factory.mjs';
-import { runArgv } from '../lib/exec.mjs';
+import { planSpawn, runArgv } from '../lib/exec.mjs';
 import { withoutLockinVars } from '../lib/holdout.mjs';
 import { buildContext } from './factory.mjs';
 
@@ -12,6 +12,8 @@ const PREAMBLE = {
   planner: 'You are the PLANNER. Turn resolved decisions into a spec and thin vertical slices, each with argv verify commands.',
   builder: 'You are the BUILDER. Work one slice at a time: failing test first (RED), smallest change to pass (GREEN), then refactor.',
   verifier: 'You are the independent VERIFIER. You did not write this code. Check the real behavior, not the builder\'s claims. Default to REWORK unless the evidence proves SHIP.',
+  // With independence off (a single adapter), the verifier may be the model that built the code.
+  verifierSameModel: 'You are the VERIFIER. Independence is off in this factory, so you may be the model that built this code: judge it as if a stranger wrote it. Check the real behavior, not the builder\'s claims. Default to REWORK unless the evidence proves SHIP.',
 };
 
 export async function dispatch({ args, flags, io }) {
@@ -43,7 +45,8 @@ export async function dispatch({ args, flags, io }) {
   const ctx = buildContext(root, cfg, run, run.stageId, flags.slice);
   const proof = role === 'verifier' ? run.evidence('05-prove').filter((e) => e.type === 'proof').pop() : null;
   if (role === 'verifier' && !proof) throw new LockinError('nothing to verify yet: run prove first', 'E_STAGE', 'node factory/lockin.mjs prove');
-  const prompt = `${PREAMBLE[role] || `You are the ${role}.`}${proof ? verdictInstructions(proof.hash) : ''}\n\n${ctx.text}`;
+  const preamble = role === 'verifier' && !cfg.independence ? PREAMBLE.verifierSameModel : PREAMBLE[role];
+  const prompt = `${preamble || `You are the ${role}.`}${proof ? verdictInstructions(proof.hash) : ''}\n\n${ctx.text}`;
   const argv = [adapter.cmd, ...adapter.args];
   if (flags['dry-run']) {
     io.out(`would run: ${argv.join(' ')}  (prompt on stdin: ${Buffer.byteLength(prompt)} bytes, ~${Math.ceil(prompt.length / 4)} tokens)`);
@@ -51,10 +54,13 @@ export async function dispatch({ args, flags, io }) {
     return 0;
   }
   io.err(`[lockin] dispatch ${role} -> ${adapter.model} (${argv.join(' ')}), ${ctx.bytes} bytes of context`);
-  // Logged before the adapter sees the prompt: a builder that is interrupted (and never reaches the record
-  // below) has still touched the code, and independence holds against it.
+  // Logged before the adapter sees the prompt (after checking it can start at all: a missing executable
+  // never touched the code): a builder that is interrupted, and never reaches the record below, has still
+  // touched the code, and independence holds against it.
+  const env = scrubEnv(io.env);
+  planSpawn(argv, env, root);
   run.log({ type: 'dispatch_start', stage: run.stageId, role, adapter: adapterName, model: adapter.model, slice: flags.slice || null });
-  const r = await runArgv(argv, { cwd: root, input: prompt, timeoutSec: cfg.dispatchTimeoutSec, env: scrubEnv(io.env), tee: { stdout: io.stdout, stderr: io.stderr } });
+  const r = await runArgv(argv, { cwd: root, input: prompt, timeoutSec: cfg.dispatchTimeoutSec, env, tee: { stdout: io.stdout, stderr: io.stderr } });
   const n = run.events.filter((e) => e.type === 'dispatch').length + 1;
   // Unique per dispatch, so two dispatches running at once never overwrite each other's transcript.
   const logFile = path.join(run.dir, run.stageId, `dispatch-${String(n).padStart(2, '0')}-${role}-${Date.now().toString(36)}-${process.pid}.log`);
