@@ -341,7 +341,7 @@ export function headings(markdown) {
       continue;
     }
     if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(rest) || THEMATIC.test(rest)) { para = null; continue; } // any heading or rule ("- ***") ends a paragraph
-    if (blank || (under && under[1][0] === '-')) para = null; // a lone "=" with nothing to underline is text
+    if (blank || (under && under[1] === '-')) para = null; // a lone "=" or "--" with nothing to underline is text
     else if (para && para.base === base) para.text.push(rest.trim());
     else para = { start: i, base, text: [rest.trim()] };
   }
@@ -478,6 +478,9 @@ export function hasOpenTag(text) {
  * complete code span replaced by a space and each autolink by U+0001, so link syntax can be judged on the
  * same token boundaries a renderer uses).
  */
+/** A character a backslash escapes: ASCII punctuation only (before anything else a backslash is literal). */
+const ESCAPABLE = /^[!-/:-@[-`{-~]$/;
+
 export function inlineScan(s) {
   let out = '';
   let plain = '';
@@ -491,7 +494,7 @@ export function inlineScan(s) {
   let i = 0;
   const text = (t) => { out += t; plain += t; kinds += 'p'.repeat(t.length); };
   while (i < s.length) {
-    if (s[i] === '\\' && i + 1 < s.length) { out += s.slice(i, i + 2); kinds += 'ee'; plain += ' '; skel += ' '; i += 2; continue; } // an escape is literal text (an escaped "&" starts no reference)
+    if (s[i] === '\\' && ESCAPABLE.test(s[i + 1] || '')) { out += s.slice(i, i + 2); kinds += 'ee'; plain += ' '; skel += ' '; i += 2; continue; } // an escape is literal text (an escaped "&" starts no reference)
     if (s[i] === '<') {
       AUTOLINK_AT.lastIndex = i;
       const a = AUTOLINK_AT.exec(s);

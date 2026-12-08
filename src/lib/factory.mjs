@@ -329,7 +329,9 @@ export function bundleHash(runDir, stage, { raw = false } = {}) {
     if (own === 'missing') return `${name}:-`;
     if (own === 'linked') return `${name}:linked`; // never equal to a recorded hash
     const bytes = fs.readFileSync(p);
-    return `${name}:${sha256(raw ? bytes : bytes.toString('utf8').replace(/\r\n/g, '\n'))}`;
+    // CRLF is normalized on the bytes themselves (latin1 maps each byte to one character and back), so two
+    // documents that differ in any other byte, malformed UTF-8 included, never share a hash.
+    return `${name}:${sha256(raw ? bytes : Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1'))}`;
   });
   return sha256(parts.join('\n'));
 }
