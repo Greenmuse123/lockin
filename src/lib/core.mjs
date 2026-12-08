@@ -381,8 +381,52 @@ export function listItemText(line) {
  * documents, so they need no decoding here.
  */
 export function showsText(text) {
-  const visible = String(text).replace(/\]\(\S*(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\)?/g, ']');
+  const visible = stripLinkTargets(String(text)).replace(INLINE_TAG, '').replace(CONTAINER, '');
   return /[\p{L}\p{N}]/u.test(visible);
+}
+
+/** Leading quote and list markers, in any mix ("- > ", "> 1. "). */
+export const CONTAINER = /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))*/;
+
+/** An inline HTML open or close tag, attribute values quoted or not. */
+const INLINE_TAG = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/g;
+
+/**
+ * Text with each inline link's destination and title removed, its label kept: after "](" come optional
+ * spaces, a destination (<...>, or non-space characters with balanced parentheses and backslash escapes),
+ * optional spaces and a title ("...", '...' or (...)), optional spaces and the closing ")". Text after the
+ * link is kept.
+ */
+function stripLinkTargets(s) {
+  let out = '';
+  let i = 0;
+  const spaces = (j) => { while (s[j] === ' ' || s[j] === '\t') j++; return j; };
+  while (i < s.length) {
+    const k = s.indexOf('](', i);
+    if (k < 0) { out += s.slice(i); break; }
+    out += s.slice(i, k + 1);
+    let j = spaces(k + 2);
+    if (s[j] === '<') {
+      const e = s.indexOf('>', j);
+      j = e < 0 ? s.length : e + 1;
+    } else {
+      let depth = 0;
+      while (j < s.length && !/\s/.test(s[j])) {
+        if (s[j] === '\\') { j += 2; continue; }
+        if (s[j] === '(') depth++;
+        else if (s[j] === ')') { if (depth === 0) break; depth--; }
+        j++;
+      }
+    }
+    j = spaces(j);
+    if (s[j] === '"' || s[j] === "'" || s[j] === '(') {
+      const e = s.indexOf(s[j] === '(' ? ')' : s[j], j + 1);
+      j = spaces(e < 0 ? s.length : e + 1);
+    }
+    if (s[j] === ')') j++;
+    i = j;
+  }
+  return out;
 }
 
 /** A thematic break: three or more of one of "-", "*", "_" (spaces between allowed), at 0-3 columns. */

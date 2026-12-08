@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { hasProse, headings, showsText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
+import { CONTAINER, hasProse, headings, showsText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -205,15 +205,16 @@ function onlyOnce(md, file, names, fail) {
   splitLines(md).forEach((l, i) => {
     if (code.has(i) || delims.has(i)) return;
     // Container content: after any mix of quote and list markers (a list item inside a quote, and the reverse).
-    const content = l.replace(/^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))*/, '');
+    const prefix = l.match(CONTAINER)[0];
+    const content = l.slice(prefix.length);
     const bare = stripCodeSpans(l);
     // A comment beside an inline tag is ambiguous (a backtick in an attribute changes the pairing): refused too.
-    if (bare.includes('<!--') || (l.includes('<!--') && /<\/?[A-Za-z]/.test(l))) fail(`${file}:${i + 1}: an HTML comment hides text from a reader; delete it (or quote "<!--" in a code span)`);
+    if (bare.includes('<!--') || (l.includes('<!--') && /<\/?[A-Za-z]|\]\(|\]:/.test(l))) fail(`${file}:${i + 1}: an HTML comment hides text from a reader; delete it (or quote "<!--" in a code span)`);
     else if (/&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/.test(bare)) {
       fail(`${file}:${i + 1}: a character reference (like "&nbsp;") shows a reader another character; type the character itself`);
-    } else if (/^[ \t]*>/.test(l) && /^ {0,3}(?:`{3,}|~{3,})/.test(content)) {
+    } else if (prefix.includes('>') && /^ {0,3}(?:`{3,}|~{3,})/.test(content)) {
       fail(`${file}:${i + 1}: a fence inside a block quote is not supported; put the example in an unquoted fence`);
-    } else if (bare.includes(']:')) {
+    } else if (l.includes(']:')) { // raw: a code span cannot be told from a backtick in a label or title
       fail(`${file}:${i + 1}: "]:" can make a link reference definition, invisible to a reader; write the link inline`);
     }
     if (/^ {0,3}(?:<[!?]|<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$))/.test(content)) {
@@ -446,7 +447,8 @@ const VALIDATORS = {
     let prose = 0;
     for (const item of items) {
       const check = item.match(/\bcheck:\s*([a-z0-9][a-z0-9-]*)\s*\.?\s*$/i);
-      const proseM = item.match(/\bprose:\s*(\S[\s\S]*)$/i); // the whole preserved text, line separators too
+      const proseHit = item.match(/\bprose:\s*(\S[\s\S]*)$/i); // the whole preserved text, line separators too
+      const proseM = proseHit && showsText(proseHit[1]) ? proseHit : null; // a reason a reader can see
       if (check) {
         const c = known.get(check[1]);
         if (!c) { fail(`correction points to check "${check[1]}" but factory/checks has no such check`); continue; }
