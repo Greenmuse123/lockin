@@ -169,7 +169,7 @@ export function estimateTokens(text) {
 
 /** Parse a small YAML subset: `key: value`, `key: [a, b]`, and `key:` followed by `  - item` lines. */
 export function parseFrontMatter(text) {
-  const src = text.replace(/\r\n/g, '\n');
+  const src = splitLines(text).join('\n');
   if (!src.startsWith('---\n')) return { data: {}, body: src };
   const end = src.indexOf('\n---', 4);
   if (end === -1) return { data: {}, body: src };
@@ -216,8 +216,11 @@ function scalar(v) {
  * line is the index of the heading's first line, end of its last (the underline of a Setext heading).
  */
 export function headings(markdown) {
-  const lines = visibleText(markdown).split('\n');
+  const lines = splitLines(markdown);
+  const fm = frontMatterEnd(lines);
+  for (let i = 0; i < fm; i++) lines[i] = '';
   const out = [];
+  let comment = false; // inside an HTML comment block, which ends on the line holding "-->"
   // list: the content columns of the (nested) list items the scan is in, outermost first. A non-blank
   // line leaves only the items it is indented less than. A fence remembers the column it is contained at
   // (base): its lines and closer are read from there, and a non-blank line indented less ends that item
@@ -227,6 +230,11 @@ export function headings(markdown) {
   let para = null; // the paragraph being read ({ start, base, text, quoted }), which an underline makes a Setext heading
   const lead = (s) => s.match(/^ */)[0].length;
   for (let i = 0; i < lines.length; i++) {
+    if (comment) {
+      if (lines[i].includes('-->')) comment = false;
+      lines[i] = '';
+      continue;
+    }
     const line = expandTabs(lines[i]);
     const blank = line.trim() === '';
     if (fence) {
@@ -235,12 +243,21 @@ export function headings(markdown) {
       } else {
         const close = line.slice(fence.base).match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
         if (close && close[1][0] === fence.mark[0] && close[1].length >= fence.mark.length) fence = null;
+        else lines[i] = ''; // an example is not evidence (the fence lines themselves stay)
         continue;
       }
     }
     if (!blank) while (list.length && lead(line) < list[list.length - 1]) list.pop();
     let base = blank || !list.length ? 0 : list[list.length - 1];
     let rest = line.slice(base);
+    // An HTML comment block: the whole line it starts on through the line holding "-->" is hidden. Text
+    // after "-->" on that line is part of the block, never a heading.
+    if (/^ {0,3}<!--/.test(rest)) {
+      comment = !rest.slice(rest.indexOf('<!--') + 4).includes('-->');
+      lines[i] = '';
+      para = null;
+      continue;
+    }
     // A Setext underline (= or -) ends the open paragraph as a heading. It is tested before list markers:
     // a lone "-" under a paragraph is an underline, never an empty list item. A quoted paragraph (and the
     // lazy lines that continue it) is never a heading: what follows it is a thematic break.
@@ -289,18 +306,29 @@ export function splitLines(markdown) {
 }
 
 /**
- * The text a reader sees: HTML comments (an unclosed one runs to the end) are blanked, keeping their line
- * breaks so line numbers still match the source. Required content must be visible; duplicate detection
- * (nameLines, underlineLines) still reads the raw text.
+ * The number of lines a front-matter block takes at the top (0 if none): "---", then only "key: value",
+ * indented or blank (spaces and tabs) lines, then an exact "---". A lone "---" at the top is a rule.
  */
-function visibleText(markdown) {
-  return splitLines(markdown).join('\n').replace(/<!--[\s\S]*?(?:-->|$)/g, (m) => m.replace(/[^\n]/g, ''));
+export function frontMatterEnd(lines) {
+  if (lines[0] !== '---') return 0;
+  const close = lines.indexOf('---', 1);
+  const yaml = (l) => /^(?:[A-Za-z0-9_-]+:(?:[ \t].*)?|[ \t]+\S.*|[ \t]*)$/.test(l);
+  return close > 0 && lines.slice(1, close).every(yaml) ? close + 1 : 0;
 }
 
-/** A heading name compared as a reader sees it: emphasis and code marks dropped, spaces collapsed, case ignored. */
+/** Markup a reader does not see in a name: link brackets and targets, emphasis and code marks. */
+const unmark = (s) => String(s).replace(/\]\([^)]*\)|\]\[[^\]]*\]/g, '').replace(/[*_`[\]]/g, '');
+
+/**
+ * A heading name read loosely, for counting duplicates (fail closed): markup dropped, spaces collapsed,
+ * case ignored. A required section is looked up by its exact name instead (see section()).
+ */
 export function plainName(name) {
-  return String(name).replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return unmark(name).replace(/\s+/g, ' ').trim().toLowerCase();
 }
+
+/** A heading name read strictly, for finding a required section: only spaces and case are forgiven. */
+const exactName = (name) => String(name).replace(/\s+/g, ' ').trim().toLowerCase();
 
 /** A line with tabs expanded to 4-column stops (CommonMark reads structure that way). */
 function expandTabs(line) {
@@ -325,7 +353,7 @@ export function nameLines(markdown, name) {
   const want = name.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ +/g, '\\s+');
   const re = new RegExp(`^[\\s>#*+_\\-=.)\\d]*${want}[\\s#:*_]*$`, 'i');
   const out = [];
-  splitLines(markdown).forEach((l, i) => { if (re.test(l.replace(/[*_`]/g, ''))) out.push(i); });
+  splitLines(markdown).forEach((l, i) => { if (re.test(unmark(l))) out.push(i); });
   return out;
 }
 
@@ -337,10 +365,7 @@ export function nameLines(markdown, name) {
  */
 export function underlineLines(markdown) {
   const lines = splitLines(markdown);
-  let i = 1;
-  const close = lines.indexOf('---', 1);
-  const yaml = (l) => /^(?:[A-Za-z0-9_-]+:(?:[ \t].*)?|[ \t]+\S.*|)$/.test(l);
-  if (lines[0] === '---' && close > 0 && lines.slice(1, close).every(yaml)) i = close + 1;
+  let i = Math.max(1, frontMatterEnd(lines));
   const out = [];
   for (; i < lines.length; i++) {
     if (lines[i - 1].trim() && /^[\s>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*[\s>]*(?:=+|-+)[ \t]*$/.test(lines[i])) out.push(i);
@@ -350,8 +375,8 @@ export function underlineLines(markdown) {
 
 export function section(markdown, name) {
   const { lines, list } = headings(markdown);
-  const want = plainName(name);
-  const k = list.findIndex((h) => h.level === 2 && plainName(h.name) === want);
+  const want = exactName(name);
+  const k = list.findIndex((h) => h.level === 2 && exactName(h.name) === want);
   if (k < 0) return null;
   const end = k + 1 < list.length ? list[k + 1].line : lines.length;
   return lines.slice(list[k].end + 1, end).join('\n').trim();

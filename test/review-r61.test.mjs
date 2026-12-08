@@ -29,7 +29,8 @@ test('R61-2: emphasis on one word of a heading never hides a duplicate section',
     assert.equal(g.code, 1, dup);
     assert.match(g.err, /2 "## Open questions" sections/, dup);
     assert.equal(nameLines(dup, 'Open questions').length, 1, dup);
-    assert.equal(section(`${dup}\n- x`, 'Open questions'), '- x', dup);
+    // Since R62 a required section is found only by its exact name; formatting makes it a duplicate, never the section.
+    assert.equal(section(`${dup}\n- x`, 'Open questions'), null, dup);
   }
 });
 

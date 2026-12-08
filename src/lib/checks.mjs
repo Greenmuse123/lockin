@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { FACTORY_DIR, insideRoot, parseFrontMatter, readText, sha256, writeText } from './core.mjs';
 import { readLedger, verifyChain } from './ledger.mjs';
-import { STAGES, factoryPath, ledgerStartProblem, passedProof, listRuns, openRun, proofReaders, readCurrent, readManifest, runsDir } from './factory.mjs';
+import { STAGES, factoryPath, ledgerStartProblem, loadConfig, passedProof, listRuns, openRun, proofReaders, readCurrent, readManifest, runsDir } from './factory.mjs';
 
 export const STUB_MARKER = 'LOCKIN_STUB';
 /**
@@ -307,7 +307,13 @@ export async function runAllChecks(root, cfg, { withSelfTest = false, staged = f
   }
   // Learned checks run on the live checkout: every built-in check (and, for a commit, the index) runs again
   // after them, so a check that rewrites a sealed file or grows AGENTS.md can't leave a passing result behind.
-  const again = [...builtinChecks(cfg), ...(staged ? [stagedCheck()] : [])];
+  let fresh = cfg;
+  try {
+    fresh = loadConfig(root);
+  } catch (e) {
+    results.push({ id: 'config (after learned checks)', builtin: true, ok: false, message: e.message });
+  }
+  const again = [...builtinChecks(fresh), ...(staged ? [stagedCheck()] : [])];
   for (const c of again) {
     const r = normalizeResult(c.run(root));
     if (!r.ok) results.push({ id: `${c.id} (after learned checks)`, builtin: true, ok: false, message: r.message });
