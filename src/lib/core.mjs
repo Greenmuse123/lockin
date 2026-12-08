@@ -283,9 +283,19 @@ export function headings(markdown) {
       para = null;
       continue;
     }
-    if (/^ {0,3}>/.test(rest)) { para = { quoted: true }; continue; }
+    if (/^ {0,3}>/.test(rest)) {
+      // Inside a quote: after "> " a blank line ends its paragraph, and four more columns with no open quoted
+      // paragraph are an indented code block.
+      const inner = rest.replace(/^ {0,3}> ?/, '');
+      if (!inner.trim()) para = null;
+      else if (/^ {4}/.test(inner) && !(para && para.quoted)) { indented.add(i); para = null; }
+      else para = { quoted: true };
+      continue;
+    }
     // List markers open (nested) items: "- ```sh" opens a fence inside one.
+    let marked = false; // a list marker on this line starts a new item (its first line is never a continuation)
     for (let m; (m = rest.match(/^( {0,3})([-*+]|\d{1,9}[.)])( +|$)/)); ) {
+      marked = true;
       // Content starts after 1-4 spaces of padding; with none, or five or more (indented code), after one.
       // A blank item (only spaces after the marker) also starts its content one column after the marker.
       const empty = rest.slice(m[0].length).trim() === '';
@@ -295,6 +305,7 @@ export function headings(markdown) {
       list.push(base);
       if (empty || m[3].length >= 5) break;
     }
+    if (marked && /^ {4}/.test(rest)) { indented.add(i); para = null; continue; } // "-     code": the item opens with code
     // A backtick opener has no backtick after it anywhere on the physical line (that is inline code).
     const open = rest.match(/^ {0,3}(`{3,}|~{3,})([\s\S]*)$/);
     if (open && (open[1][0] === '~' || !open[2].includes('`'))) {
@@ -309,7 +320,7 @@ export function headings(markdown) {
       para = null;
       continue;
     }
-    if (blank || under) para = null;
+    if (blank || (under && under[1][0] === '-')) para = null; // a lone "=" with nothing to underline is text
     else if (para && para.quoted) continue; // a lazy line of the quoted paragraph
     else if (para && para.base === base) para.text.push(rest.trim());
     else para = { start: i, base, text: [rest.trim()] };
@@ -455,7 +466,7 @@ export function inlineScan(s) {
     }
     text(s[i++]);
   }
-  return { out, plain, tags, open, openTag, openCode };
+  return { out, plain, tags, open: open || brackets > 0, openTag, openCode };
 }
 
 /** Where a code span whose opening run of n backticks ends at j closes (the start of the closing run), or -1. */
@@ -472,6 +483,17 @@ function codeClose(s, j, n) {
 
 /** Leading quote and list markers, in any mix ("- > ", "> 1. "). */
 export const CONTAINER = /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))*/;
+
+/** A complete inline tag's element name and attribute names (lower case), read with the tag grammar. */
+export function tagParts(tag) {
+  const m = String(tag).match(/^<\/?([A-Za-z][A-Za-z0-9-]*)/);
+  if (!m) return { name: '', attrs: [] };
+  const attrs = [];
+  const re = /\s+([^\s"'>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?/y;
+  re.lastIndex = m[0].length;
+  for (let a; (a = re.exec(tag)); ) attrs.push(a[1].toLowerCase());
+  return { name: m[1].toLowerCase(), attrs };
+}
 
 /** An inline HTML open or close tag, attribute values quoted or not. */
 const TAG_AT = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/y;
