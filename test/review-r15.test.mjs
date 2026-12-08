@@ -71,12 +71,13 @@ test('R15-5: a walk that stops early is refused even when the folder resolves', 
   const root = tmpDir();
   const vault = tmpDir('lockin holdout ');
   write(vault, 'scenarios.json', suite);
-  const target = path.resolve(vault);
+  // The folder as written and as resolved: macOS temp folders sit behind a symlink (/var -> /private/var).
+  const targets = new Set([path.resolve(vault), fs.realpathSync(vault)]);
   const lstat = fs.lstatSync;
   // A folder on the way the walk can't inspect (as a permission error would).
   t.after(() => { fs.lstatSync = lstat; });
   fs.lstatSync = (p, ...rest) => {
-    if (path.resolve(String(p)) === target) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    if (targets.has(path.resolve(String(p)))) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
     return lstat(p, ...rest);
   };
   const r = loadHoldout(root, { LOCKIN_HOLDOUT: vault });
