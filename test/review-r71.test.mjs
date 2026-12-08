@@ -53,7 +53,8 @@ test('R71-4: a datalist is refused like a template', async () => {
 test('R71-5: indented code is classified at a quote or list item content column', async () => {
   for (const ex of [">     const open = '<span ';", "-     const open = '<span ';"]) {
     const g = await specGate(SPEC.replace('No greeting exists.', `No greeting exists.\n\n${ex}\n`));
-    assert.equal(g.code, 0, `${ex}: ${g.err}`);
+    assert.equal(g.code, 1, g.err); // R77: the restricted layout refuses this construct
+    assert.match(g.err, /(?:block quote|nested list|indented code|list item holds plain text|fence must start)[^\n]*not supported|not supported in a governed document|holds plain text only/);
   }
   const lazy = await specGate(SPEC.replace('No greeting exists.', '> ...\n>     <span\n> title="tooltip"></span>'));
   assert.equal(lazy.code, 1); // a quoted paragraph continuation is not code

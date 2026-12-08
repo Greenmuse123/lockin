@@ -55,7 +55,8 @@ test('R70-3: inline HTML that renders nothing is refused', async () => {
 
 test('R70-4: an indented code block is literal, an open tag in it is fine', async () => {
   const g = await specGate(SPEC.replace('No greeting exists.', "No greeting exists.\n\n    const prefix = '<span ';\n"));
-  assert.equal(g.code, 0, g.err);
+  assert.equal(g.code, 1, g.err); // R77: the restricted layout refuses this construct
+  assert.match(g.err, /(?:block quote|nested list|indented code|list item holds plain text|fence must start)[^\n]*not supported|not supported in a governed document|holds plain text only/);
   const only = await specGate(SPEC.replace('No greeting exists.', "    const prefix = '<span ';\n"));
   assert.equal(only.code, 1);
   assert.match(only.err, /needs a non-empty "## Problem" section/);

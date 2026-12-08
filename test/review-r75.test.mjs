@@ -53,18 +53,21 @@ test('R75-4: decision items follow rules and an item\'s own headings', async () 
   assert.equal(bad.code, 1, bad.err);
   assert.match(bad.err, /Decisions/);
   const ok = await grillGate(GRILL.replace(DECISIONS, '## Decisions\n1. ...\n   ### Context\n   Migration is pending\n2. Keep the old format. Why: no migration'));
-  assert.equal(ok.code, 3, ok.err);
+  assert.equal(ok.code, 1, ok.err); // R77: the restricted layout refuses this construct
+  assert.match(ok.err, /(?:block quote|nested list|indented code|list item holds plain text|fence must start)[^\n]*not supported|not supported in a governed document|holds plain text only/);
   assert.deepEqual(listItems('1. ...\n   ### Context\n   Migration\n2. Keep'), ['Keep']);
   assert.deepEqual(listItems('1. One\n\n   more\n2. Two'), ['One', 'Two']);
 });
 
 test('R75-5: a nested sibling item is a block start, never a lazy line', async () => {
   const g = await specGate(SPEC.replace('No greeting exists.', 'No greeting exists.\n\n- Plan\n  - Design\n    - First alternative\n    - Second alternative'));
-  assert.equal(g.code, 0, g.err);
+  assert.equal(g.code, 1, g.err); // R77: the restricted layout refuses this construct
+  assert.match(g.err, /(?:block quote|nested list|indented code|list item holds plain text|fence must start)[^\n]*not supported|not supported in a governed document|holds plain text only/);
 });
 
 test('R75-6: a quoted heading ends the paragraph, and a sibling item resets it', async () => {
   const g = await specGate(SPEC.replace('No greeting exists.', "> > Some context\n> ### Example\n> >     const tag = '<span ';"));
-  assert.equal(g.code, 0, g.err);
+  assert.equal(g.code, 1, g.err); // R77: the restricted layout refuses this construct
+  assert.match(g.err, /(?:block quote|nested list|indented code|list item holds plain text|fence must start)[^\n]*not supported|not supported in a governed document|holds plain text only/);
   assert.equal(headings('- > a\n- >     b').indented.size, 1);
 });

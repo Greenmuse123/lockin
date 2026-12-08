@@ -30,7 +30,8 @@ test('R72-2: a nonbreaking space is text, not a blank line', async () => {
   assert.match(nbsp.err, /an HTML comment hides text from a reader/);
   // An ordinary space: a blank quoted line, then a literal code line, then visible prose.
   const sp = await specGate(SPEC.replace('No greeting exists.', '> \n>     <!--\n> Draft text -->'));
-  assert.equal(sp.code, 0, sp.err);
+  assert.equal(sp.code, 1, sp.err); // R77: the restricted layout refuses this construct
+  assert.match(sp.err, /(?:block quote|nested list|indented code|list item holds plain text|fence must start)[^\n]*not supported|not supported in a governed document|holds plain text only/);
   assert.equal(headings('> \n>     code').indented.size, 0);
   assert.equal(headings('> \n>     code').indented.size, 1);
   assert.equal(headings('Text\n \n    code').indented.size, 0); // outside a quote too
@@ -47,7 +48,8 @@ test('R72-3: a popover attribute is refused', async () => {
 
 test('R72-4: nested quoted code is classified at the innermost content column', async () => {
   const g = await specGate(SPEC.replace('No greeting exists.', "No greeting exists.\n\n> >     const open = '<span ';\n"));
-  assert.equal(g.code, 0, g.err);
+  assert.equal(g.code, 1, g.err); // R77: the restricted layout refuses this construct
+  assert.match(g.err, /(?:block quote|nested list|indented code|list item holds plain text|fence must start)[^\n]*not supported|not supported in a governed document|holds plain text only/);
   const lazy = await specGate(SPEC.replace('No greeting exists.', '> > ...\n> >     <span\n> > title="tooltip"></span>'));
   assert.equal(lazy.code, 1);
   assert.match(lazy.err, /an HTML tag that does not close on its line/);

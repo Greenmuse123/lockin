@@ -59,7 +59,8 @@ test('R74-4: a heading resets decision context both ways', async () => {
 
 test('R74-5: a quote opened outside the list item starts fresh', async () => {
   const g = await specGate(SPEC.replace('No greeting exists.', "- > Outer prose\n>     const tag = '<span ';"));
-  assert.equal(g.code, 0, g.err);
+  assert.equal(g.code, 1, g.err); // R77: the restricted layout refuses this construct
+  assert.match(g.err, /(?:block quote|nested list|indented code|list item holds plain text|fence must start)[^\n]*not supported|not supported in a governed document|holds plain text only/);
   assert.equal(headings('- > a\n>     b').indented.size, 1);
   assert.equal(headings('- > a\n  >     b').indented.size, 0); // same item: a continuation
 });

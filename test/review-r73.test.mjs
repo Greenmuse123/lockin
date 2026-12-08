@@ -56,7 +56,8 @@ test('R73-4: a paragraph continuation is never a decision item', async () => {
 
 test('R73-5: a deeper quote starts fresh, so it may open with code', async () => {
   const g = await specGate(SPEC.replace('No greeting exists.', "> Outer prose\n> >     const tag = '<span ';"));
-  assert.equal(g.code, 0, g.err);
+  assert.equal(g.code, 1, g.err); // R77: the restricted layout refuses this construct
+  assert.match(g.err, /(?:block quote|nested list|indented code|list item holds plain text|fence must start)[^\n]*not supported|not supported in a governed document|holds plain text only/);
   assert.equal(headings('> > Inner\n>     lazy').indented.size, 0); // fewer markers: a lazy continuation
 });
 

@@ -659,6 +659,62 @@ export function listLines(text) {
 }
 
 /** Bullet or numbered list items in a block of markdown. */
+/**
+ * The restricted layout of a governed document (grill, spec, retro), checked line by line outside fenced
+ * code. Only these blocks are accepted: headings, paragraphs, rules and fences at the left margin, and flat
+ * list items holding plain text (continuation lines indented to the item's text). Refused, each with a
+ * message: block quotes, nested lists, empty items, an item that opens with or holds a heading, rule, fence,
+ * list or indented code, a list directly under a paragraph line (put a blank line or a heading first), a fence
+ * not at the left margin, and indented code outside a paragraph. Markdown that would need CommonMark's
+ * container rules to read is refused rather than interpreted. Returns [{ line, message }] (0-based lines).
+ */
+export function layoutProblems(markdown) {
+  const { lines, code, delims } = headings(markdown);
+  const out = [];
+  const bad = (i, message) => out.push({ line: i, message });
+  const MARK = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
+  const HEAD = /^#{1,6}(?:[ \t]|$)/;
+  let prev = 'blank';
+  let itemCol = -1; // the open list item's content column, -1 when none is open
+  for (let i = 0; i < lines.length; i++) {
+    if (code.has(i)) continue;
+    const x = expandTabs(lines[i]);
+    if (/^[ \t]*$/.test(x)) { prev = 'blank'; continue; }
+    const ind = x.match(/^ */)[0].length;
+    if (/^ *(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*>/.test(x)) {
+      bad(i, 'a block quote is not supported in a governed document; write plain paragraphs (a fence for an example)');
+      itemCol = -1; prev = 'para'; continue;
+    }
+    if (delims.has(i)) {
+      if (ind > 3 || (itemCol >= 0 && ind >= itemCol) || MARK.test(x.trimStart())) bad(i, 'a fence must start at the left margin, outside a list item');
+      itemCol = -1; prev = 'fence'; continue;
+    }
+    if (itemCol >= 0 && ind >= itemCol && prev !== 'para') { // the open item's own content
+      const body = x.slice(itemCol);
+      if (/^ {4}/.test(body)) bad(i, 'indented code inside a list item is not supported; use a fence at the left margin');
+      else if (MARK.test(body.trimStart())) bad(i, 'a nested list is not supported in a governed document; keep each list flat');
+      else if (HEAD.test(body.trimStart()) || THEMATIC.test(body)) bad(i, 'a list item holds plain text only (no heading or rule inside it)');
+      prev = 'item'; continue;
+    }
+    if (THEMATIC.test(x) && ind <= 3) { itemCol = -1; prev = 'rule'; continue; }
+    const m = x.match(/^( {0,3})([-*+]|\d{1,9}[.)])(?=[ \t]|$)/);
+    if (m) {
+      const content = x.slice(m[0].length);
+      if (prev === 'para') bad(i, 'a list needs a blank line (or a heading) before it, not a paragraph line');
+      if (/^[ \t]*$/.test(content)) bad(i, 'an empty list item is not supported; write its text on the marker line');
+      else if (/^ {5,}/.test(content)) bad(i, 'a list item that opens with indented code is not supported; use a fence at the left margin');
+      else if (MARK.test(content.trimStart()) || HEAD.test(content.trimStart()) || THEMATIC.test(content) || /^(?:`{3,}|~{3,})/.test(content.trimStart())) {
+        bad(i, 'a list item holds plain text only (no nested list, heading, rule or fence on its line)');
+      }
+      itemCol = itemContentColumn(x); prev = 'item'; continue;
+    }
+    if (ind >= 4 && prev !== 'para') { bad(i, 'indented code is not supported in a governed document; use a fence'); itemCol = -1; prev = 'code'; continue; }
+    itemCol = -1;
+    prev = HEAD.test(x.trimStart()) ? 'heading' : 'para';
+  }
+  return out;
+}
+
 /** The content column of a list item line, as headings() reads it: 1-4 spaces of padding, else one column. */
 function itemContentColumn(x) {
   const m = x.match(/^( {0,3})([-*+]|\d{1,9}[.)])( *)/);

@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONTAINER, FENCE_OPEN, hasOpenLink, hasOpenTag, hasProse, inlineScan, tagParts, headings, showsText, visibleText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
+import { CONTAINER, FENCE_OPEN, layoutProblems, hasOpenLink, hasOpenTag, hasProse, inlineScan, tagParts, headings, showsText, visibleText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -207,6 +207,7 @@ function onlyOnce(md, file, names, fail) {
   // outside code rather than interpreted; a governed document is plain Markdown.
   const { code, delims, indented, lazy } = headings(md);
   for (const i of lazy) fail(`${file}:${i + 1}: a line continuing a list item must be indented to the item's text (a lazy continuation is not supported)`);
+  for (const p of layoutProblems(md)) fail(`${file}:${p.line + 1}: ${p.message}`);
   splitLines(md).forEach((l, i) => {
     if (code.has(i) || delims.has(i) || indented.has(i) || lazy.has(i)) return; // code is literal: nothing in it is interpreted
     // Container content: after any mix of quote and list markers (a list item inside a quote, and the reverse).
