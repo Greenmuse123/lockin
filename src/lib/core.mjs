@@ -816,8 +816,12 @@ export function listItems(text) {
 
 export const PLACEHOLDER = /\b(TBD|TODO|FIXME|XXX)\b|\bOPEN:/;
 
-/** A line with emphasis underscores at word edges removed ("_TODO_" shows TODO; "TODO_COUNT" stays one word). */
-const edgeUnderscores = (s) => s.replace(/(^|[^\p{L}\p{N}_])_+/gu, '$1 ').replace(/_+(?=[^\p{L}\p{N}_]|$)/gu, ' ');
+/**
+ * A line as a reader roughly sees it: emphasis underscores at word edges removed ("_TODO_" shows TODO;
+ * "TODO_COUNT" stays one word), every asterisk removed (asterisk emphasis works inside a word: "T**BD**"
+ * shows TBD; "**OPEN**:" shows OPEN:), and backslashes before ASCII punctuation removed ("OPEN\:" shows OPEN:).
+ */
+const edgeUnderscores = (s) => s.replace(/(^|[^\p{L}\p{N}_])_+/gu, '$1 ').replace(/_+(?=[^\p{L}\p{N}_]|$)/gu, ' ').replace(/\*+/g, '').replace(/\\(?=[!-/:-@[-`{-~])/g, '');
 
 export function placeholders(text) {
   return splitLines(text)
