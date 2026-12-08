@@ -437,7 +437,12 @@ export function showsText(text) {
  * original text (an angle destination is never taken for a tag).
  */
 export function visibleText(text) {
-  return inlineScan(String(text).replace(CONTAINER, '').replace(/^\[[ xX]\](?=[ \t]|$)/, '')).out;
+  return visibleScan(text).out;
+}
+
+/** inlineScan of a line without its list marker and checkbox. */
+export function visibleScan(text) {
+  return inlineScan(String(text).replace(CONTAINER, '').replace(/^\[[ xX]\](?=[ \t]|$)/, ''));
 }
 
 /** True when a line opens an inline link ("](") that does not close on that line (a link split across lines). */
@@ -455,36 +460,45 @@ export function hasOpenTag(text) {
  * text), plain (text outside tags and code spans, where a character reference would be decoded), tags (each
  * complete inline tag, raw), open (a link opened by an eligible "[" that does not close on the line),
  * openTag (a tag that does not close on the line) and openCode (a backtick run with no closing run on the
- * line: a code span that may cross lines).
+ * line: a code span that may cross lines). Also kinds (one letter per character of out: "p" plain text, "c"
+ * code-span content, "a" autolink address, "e" an escape) and skel (the raw line with each escape, tag and
+ * complete code span replaced by a space and each autolink by U+0001, so link syntax can be judged on the
+ * same token boundaries a renderer uses).
  */
 export function inlineScan(s) {
   let out = '';
   let plain = '';
+  let kinds = '';
+  let skel = '';
   const tags = [];
   let open = false;
   let openTag = false;
   let openCode = false;
   let brackets = 0; // unescaped "[" openers that a "](" may close
   let i = 0;
-  const text = (t) => { out += t; plain += t; };
+  const text = (t) => { out += t; plain += t; kinds += 'p'.repeat(t.length); };
   while (i < s.length) {
-    if (s[i] === '\\' && i + 1 < s.length) { out += s.slice(i, i + 2); plain += ' '; i += 2; continue; } // an escape is literal text (an escaped "&" starts no reference)
+    if (s[i] === '\\' && i + 1 < s.length) { out += s.slice(i, i + 2); kinds += 'ee'; plain += ' '; skel += ' '; i += 2; continue; } // an escape is literal text (an escaped "&" starts no reference)
     if (s[i] === '<') {
       AUTOLINK_AT.lastIndex = i;
       const a = AUTOLINK_AT.exec(s);
-      if (a) { text(a[0].slice(1, -1)); i += a[0].length; continue; } // an autolink shows its address
+      if (a) { const addr = a[0].slice(1, -1); out += addr; plain += addr; kinds += 'a'.repeat(addr.length); skel += '\u0001'; i += a[0].length; continue; } // an autolink shows its address
       TAG_AT.lastIndex = i;
       const t = TAG_AT.exec(s);
-      if (t) { tags.push(t[0]); plain += ' '; i += t[0].length; continue; } // a tag separates plain segments
+      if (t) { tags.push(t[0]); plain += ' '; skel += ' '; i += t[0].length; continue; } // a tag separates plain segments
       if (/^<\/?[A-Za-z][A-Za-z0-9-]*(?:\s|$)/.test(s.slice(i))) openTag = true; // may close on a later line
     }
     if (s[i] === '`') {
       let j = i;
       while (s[j] === '`') j++;
       const close = codeClose(s, j, j - i);
-      if (close < 0) { openCode = true; text(s.slice(i, j)); i = j; continue; }
-      out += s.slice(j, close);
+      if (close < 0) { openCode = true; text(s.slice(i, j)); skel += s.slice(i, j); i = j; continue; }
+      let code = s.slice(j, close);
+      if (/^ [\s\S]* $/.test(code) && /[^ ]/.test(code)) code = code.slice(1, -1); // one padding space each side is stripped
+      out += code;
+      kinds += 'c'.repeat(code.length);
       plain += ' '; // so does a code span: "&copy`=1`;" holds no reference
+      skel += ' ';
       i = close + (j - i);
       continue;
     }
@@ -493,16 +507,18 @@ export function inlineScan(s) {
       if (s[i + 1] === '(' && brackets > 0) {
         brackets--;
         const end = linkEnd(s, i + 2);
-        if (end < 0) { open = true; text(']('); i += 2; continue; } // not a link: "](" is text
+        if (end < 0) { open = true; text(']('); skel += ']('; i += 2; continue; } // not a link: "](" is text
         text(']');
+        skel += s.slice(i, end);
         i = end;
         continue;
       }
       if (brackets > 0) brackets--;
     }
+    skel += s[i];
     text(s[i++]);
   }
-  return { out, plain, tags, open: open || brackets > 0, openTag, openCode };
+  return { out, plain, kinds, skel, tags, open: open || brackets > 0, openTag, openCode };
 }
 
 /** Where a code span whose opening run of n backticks ends at j closes (the start of the closing run), or -1. */

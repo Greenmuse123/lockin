@@ -68,7 +68,8 @@ test('R70-4: an indented code block is literal, an open tag in it is fine', asyn
 
 test('R70-5: "](" with no eligible "[" is text, not a link', async () => {
   const g = await specGate(SPEC.replace(CRIT, '- [ ] \\[](install)'));
-  assert.equal(g.code, 0, g.err);
+  assert.equal(g.code, 1, g.err); // R88: beside link syntax a bracket sits only in a plain link or a code span
+  assert.match(g.err, /a link in a governed document is plain/);
   const empty = await specGate(SPEC.replace(CRIT, '- [ ] [](install)'));
   assert.equal(empty.code, 1);
   assert.match(empty.err, CHECKBOX);

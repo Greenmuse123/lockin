@@ -19,7 +19,8 @@ test('R71-1: a link label that does not close on its line is refused', async () 
   assert.equal(g.code, 1);
   assert.match(g.err, /a link that does not close on its line is not supported/);
   const lit = await specGate(SPEC.replace(CRIT, '- [ ] \\[](install)'));
-  assert.equal(lit.code, 0, lit.err);
+  assert.equal(lit.code, 1, lit.err); // R88: beside link syntax a bracket sits only in a plain link or a code span
+  assert.match(lit.err, /a link in a governed document is plain/);
   assert.equal(inlineScan('a [b').open, true);
   assert.equal(inlineScan('a [b] c').open, false);
 });
