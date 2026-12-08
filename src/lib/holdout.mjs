@@ -63,14 +63,26 @@ export function loadHoldout(root, env) {
   // Both the path as configured (a link inside the repo pointing out) and where it really leads.
   // Also every folder on the way to it, canonically: a path that reaches the repo through another name
   // (an alias of the checkout) and then a link inside it is still a path into the repo.
-  const viaRepo = () => {
-    for (let p = path.dirname(dir); ; p = path.dirname(p)) {
+  const intoRepo = (p) => within(path.resolve(root), p) || within(realRoot, p) || (real(p) && within(realRoot, real(p)));
+  const viaRepo = (start) => {
+    for (let p = path.dirname(start); ; p = path.dirname(p)) {
       const r = real(p);
       if (r && within(realRoot, r)) return true;
       if (path.dirname(p) === p) return false;
     }
   };
-  if (within(path.resolve(root), dir) || within(realRoot, dir) || within(realRoot, realDir) || viaRepo()) return { error: `${HOLDOUT_ENV} is inside the repository, where the builder can read it; keep hidden scenarios outside the repo`, detail: realDir };
+  // And every hop of a chain of links (a shortcut to a link inside the checkout that leads outside):
+  // each place the path passes through must be outside the repo.
+  const hops = [];
+  for (let p = dir, n = 0; n < 40; n++) {
+    hops.push(p);
+    let st;
+    try { st = fs.lstatSync(p); } catch { break; }
+    if (!st.isSymbolicLink()) break;
+    // Windows reports a junction's target in its long form (\\?\C:\...).
+    p = path.resolve(path.dirname(p), fs.readlinkSync(p).replace(/^\\\\\?\\/, ''));
+  }
+  if (within(realRoot, realDir) || hops.some((h) => intoRepo(h) || viaRepo(h))) return { error: `${HOLDOUT_ENV} is inside the repository, where the builder can read it; keep hidden scenarios outside the repo`, detail: realDir };
   if (within(realDir, realRoot)) return { error: `${HOLDOUT_ENV} contains the repository; point it at a folder of its own`, detail: realDir };
   const hashed = folderHash(realDir);
   if (hashed.error) return hashed;

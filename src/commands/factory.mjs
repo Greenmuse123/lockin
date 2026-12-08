@@ -245,12 +245,13 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
   if (skipped.length) parts.push({ rel: 'quick lane', text: `This is a quick-lane run (no ${skipped.join(', ')}). What it is for: "${run.meta.title}". slices.json holds its acceptance criteria.` });
   for (const spec of data.inputs || []) {
     // Only this run's own artifacts of a skipped stage ({run}/02-spec/...); shared references stay.
-    // Compared after expansion and normalization, so `./{run}/02-spec/spec.md` is the same input.
+    // Compared as absolute paths from the same root, as collectInput resolves them, so `./{run}/02-spec`,
+    // `{run}/02-spec/` and an absolute spelling are the same input. Case is folded where the host
+    // file system ignores it (Windows).
     const runRel = path.relative(root, run.dir).replace(/\\/g, '/');
-    const expanded = path.posix.normalize(String(spec).replace(/\?$/, '').replace('{run}', runRel).replace(/\\/g, '/'));
-    // The stage folder itself or anything in it, compared as the host file system does (case on Windows).
-    const fold = (t) => (process.platform === 'win32' ? t.toLowerCase() : t).replace(/\/+$/, '');
-    if (skipped.some((id) => { const dirOf = fold(`${runRel}/${id}`); const x = fold(expanded); return x === dirOf || x.startsWith(`${dirOf}/`); })) continue;
+    const fold = (t) => (process.platform === 'win32' ? t.toLowerCase() : t);
+    const abs = fold(path.resolve(root, String(spec).replace(/\?$/, '').replace('{run}', runRel)));
+    if (skipped.some((id) => { const dirOf = fold(path.resolve(run.dir, id)); return abs === dirOf || abs.startsWith(dirOf + path.sep); })) continue;
     parts.push(...collectInput(root, run.dir, String(spec)));
   }
   if (sliceId) {
@@ -421,6 +422,18 @@ export function runsLockinCheck(text) {
   // exit 1`, or a bare line when `set -e` is on or it is the hook's last command.
   const lines = String(text).split(/\r?\n/);
   let setE = false;
+  // The interpreter line counts too: `#!/bin/sh -n` only checks syntax. A known shell with plain options
+  // is read (`-e` turns errexit on); anything else is unverified.
+  if (lines[0].startsWith('#!')) {
+    const words = lines[0].slice(2).trim().split(/\s+/);
+    let k = 0;
+    if (/(^|\/)env$/.test(words[0])) k = 1;
+    if (!/(^|\/)(sh|bash|dash|ksh|zsh)$/.test(words[k] || '')) return false;
+    for (const opt of words.slice(k + 1)) {
+      if (!/^-[a-zA-Z]+$/.test(opt) || opt.includes('n') || opt.includes('o')) return false;
+      if (opt.includes('e')) setE = true;
+    }
+  }
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
     const t = l.trim();

@@ -73,7 +73,9 @@ test('R10-3: many long file names are classified in calls bounded by command-lin
   }
   bytes(dir, 'plain.txt', 'no crlf\n');
   _lineEndings.queried.length = 0;
+  _lineEndings.record = true;
   const entries = proven(dir);
+  _lineEndings.record = false;
   assert.ok(_lineEndings.queried.length > 1, 'more than one call');
   for (const chunk of _lineEndings.queried) assert.ok(chunk.reduce((n, p) => n + p.length + 3, 0) <= 6000);
   assert.deepEqual(_lineEndings.queried.flat().sort(), names);

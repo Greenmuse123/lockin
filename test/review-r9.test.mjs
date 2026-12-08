@@ -132,7 +132,9 @@ test('R9-6: only eligible paths are classified in the index, and a large CRLF fi
   bytes(dir, 'plain.txt', 'a\nb\n');
   commit(dir, 'all');
   _lineEndings.queried.length = 0;
+  _lineEndings.record = true;
   proven(dir);
+  _lineEndings.record = false;
   // What reached git's own invocations: only files holding a CRLF.
   assert.deepEqual(_lineEndings.queried.flat().sort(), ['blob.bin', 'notes.txt']);
 

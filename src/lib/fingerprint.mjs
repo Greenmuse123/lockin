@@ -137,8 +137,19 @@ function autocrlfOf(cwd) {
   try { return git(cwd, ['config', '--type=bool', 'core.autocrlf']).trim() === 'true'; } catch { return false; }
 }
 
-/** For tests: the paths passed to git to classify, per invocation. */
-export const _lineEndings = { queried: [] };
+/** A boolean git setting, parsed by git; false when unset or not a boolean (such as `warn`). */
+function boolConfig(cwd, key) {
+  try { return git(cwd, ['config', '--type=bool', key]).trim() === 'true'; } catch { return false; }
+}
+
+/** Whether the bytes hold an LF that no CR precedes. */
+function hasLoneLf(bytes) {
+  for (let i = bytes.indexOf(10); i !== -1; i = bytes.indexOf(10, i + 1)) if (i === 0 || bytes[i - 1] !== 13) return true;
+  return false;
+}
+
+/** For tests: when `record` is set, the path arguments of each git invocation, as passed to `exec`. */
+export const _lineEndings = { record: false, queried: [], exec: execFileSync };
 
 /** git with pathspecs read literally, however the caller's environment sets pathspec magic. */
 function literalEnv() {
@@ -167,10 +178,11 @@ function eolInfo(cwd, paths) {
       len += paths[i].length + 3;
       i++;
     }
-    _lineEndings.queried.push(chunk);
     let text;
     try {
-      text = execFileSync('git', ['--literal-pathspecs', 'ls-files', '--eol', '-z', '-c', '-o', '--', ...chunk], {
+      const argv = ['--literal-pathspecs', 'ls-files', '--eol', '-z', '-c', '-o', '--', ...chunk];
+      if (_lineEndings.record) _lineEndings.queried.push(argv.slice(argv.indexOf('--') + 1)); // what git receives
+      text = _lineEndings.exec('git', argv, {
         cwd, env, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024,
       }).toString();
     } catch (e) {
@@ -186,6 +198,7 @@ function eolInfo(cwd, paths) {
       info.set(p, {
         attr: attr === '' ? undefined : attr === '-text' ? null : attr.startsWith('text=auto') ? 'auto' : attr.startsWith('text') ? 'text' : undefined,
         keepsCrlf: (prev && prev.keepsCrlf) || idx === 'i/crlf' || idx === 'i/mixed',
+        eol: /\beol=crlf\b/.test(attr) ? 'crlf' : /\beol=lf\b/.test(attr) ? 'lf' : undefined,
       });
     }
   }
@@ -251,7 +264,7 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
       e.gitId = blobId(bytes, format);
       if (bytes.includes('\r\n')) {
         e.gitIdLf = blobIdLf(bytes, format); // kept below only where git would convert these bytes
-        withCrlf.push([e, gitSeesBinary(bytes)]);
+        withCrlf.push([e, gitSeesBinary(bytes), hasLoneLf(bytes)]);
       }
     }
     if (!withCrlf.length) continue;
@@ -260,11 +273,21 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
     // means automatic detection, anything else means no conversion.
     const info = eolInfo(cwd, withCrlf.map(([e]) => under(repo, e.path)));
     const autocrlf = autocrlfOf(cwd);
-    for (const [e, binary] of withCrlf) {
+    const safecrlf = boolConfig(cwd, 'core.safecrlf'); // `warn` and unset only warn; true refuses
+    const coreEol = (() => { try { return git(cwd, ['config', 'core.eol']).trim().toLowerCase(); } catch { return ''; } })();
+    for (const [e, binary, loneLf] of withCrlf) {
       const i = info.get(under(repo, e.path));
       // A path git did not report on is not converted: no LF id rather than a guess.
       const rule = !i ? null : i.attr !== undefined ? i.attr : autocrlf ? 'auto' : null;
-      if (!rule || (rule === 'auto' && (binary || i.keepsCrlf))) delete e.gitIdLf;
+      if (!rule || (rule === 'auto' && (binary || i.keepsCrlf))) { delete e.gitIdLf; continue; }
+      if (safecrlf) {
+        // core.safecrlf=true: git refuses a conversion that checkout would not undo (convert.c
+        // check_global_conv_flags_eol). Checking out LF loses every CRLF; checking out CRLF turns every
+        // lone LF into CRLF. Where the checkout line ending can't be settled here, assume the refusal.
+        const out = i.eol || (i.attr === undefined ? (autocrlf === true ? 'crlf' : 'lf')
+          : autocrlf === true ? 'crlf' : autocrlf === 'input' ? 'lf' : coreEol === 'crlf' || coreEol === 'lf' ? coreEol : null);
+        if (out !== 'crlf' || loneLf) delete e.gitIdLf;
+      }
     }
   }
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -287,14 +310,32 @@ export function treeFingerprint(root, exclude = DEFAULT_EXCLUDE, opts = {}) {
 
 // ---------- commit comparison (06-ship) ----------
 
+/**
+ * The commit's entries by path. Path names are decoded strictly: a name that is not valid UTF-8 would
+ * decode to the same string as a different name, so it is reported (`undecodable`) instead of mapped.
+ */
 function lsTree(cwd, commit) {
   const tree = new Map();
-  for (const rec of git(cwd, ['ls-tree', '-r', '-z', '--full-tree', commit]).split('\0').filter(Boolean)) {
-    const tab = rec.indexOf('\t'); // the path may itself contain tabs
-    const [mode, type, id] = rec.slice(0, tab).split(' ');
-    tree.set(rec.slice(tab + 1), { mode, type, id });
+  const strict = new TextDecoder('utf-8', { fatal: true });
+  let undecodable = 0;
+  const buf = gitBuf(cwd, ['ls-tree', '-r', '-z', '--full-tree', commit]);
+  for (let at = 0; at < buf.length;) {
+    let end = buf.indexOf(0, at);
+    if (end === -1) end = buf.length;
+    const rec = buf.subarray(at, end);
+    at = end + 1;
+    const tab = rec.indexOf(9); // the path may itself contain tabs; the first one ends the header
+    const [mode, type, id] = rec.subarray(0, tab).toString('latin1').split(' ');
+    let name;
+    try {
+      name = strict.decode(rec.subarray(tab + 1));
+    } catch {
+      undecodable++;
+      continue;
+    }
+    tree.set(name, { mode, type, id });
   }
-  return tree;
+  return { tree, undecodable };
 }
 
 /**
@@ -309,7 +350,12 @@ export function commitDrift(root, sha, entries, exclude = DEFAULT_EXCLUDE) {
     const cwd = path.join(root, repo);
     let tree;
     try {
-      tree = lsTree(cwd, commit);
+      const listed = lsTree(cwd, commit);
+      if (listed.undecodable) {
+        problems.push(`${repo || 'the repository'} commit ${commit.slice(0, 12)} has ${listed.undecodable} file name(s) that are not valid UTF-8, which can't be compared exactly (rename them, or ship with a pull request URL)`);
+        return;
+      }
+      tree = listed.tree;
     } catch {
       problems.push(`${repo || 'the repository'} has no commit ${commit.slice(0, 12)}`);
       return;

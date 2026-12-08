@@ -82,7 +82,7 @@ Add `--gemini` to `init` to write a `GEMINI.md` import, and `--ci` to add `.gith
 
 **Quick lane:** `new --quick` runs only 03, 04, 05 and 06 (see [Two lanes](#two-lanes)).
 
-**Changing your mind.** Every passed gate records a hash of its artifacts. Edit one afterward and every command stops with `artifacts changed after their gate passed`. Restore the file, or reopen that stage on purpose:
+**Changing your mind.** Every passed gate records a hash of its artifacts. Edit one afterward and every command that works on or advances that run stops with `artifacts changed after their gate passed` (`status` still reports it, so you can see what drifted). Restore the file, or reopen that stage on purpose:
 
 ```bash
 node factory/lockin.mjs rewind 01-grill --why "the decision on empty names changed"
@@ -153,7 +153,7 @@ lockin's whole point is not overclaiming, so here is the line:
 | Stages run in order; gates are deterministic | **Enforced** | stage position is derived from the ledger; tests in `test/e2e.test.mjs` |
 | Test-first (RED before GREEN) per slice | **Enforced** (that a failing run happened) | recorded verify events; it can't judge whether the test is *good* |
 | Proof matches the code that ships | **Enforced** | fingerprint of every file in the tree (content, executable bit, symlink target, submodule commit), git-ignored files included, minus `fingerprintExclude` (`.git`, `node_modules/`, `factory/runs/`, common caches, `.env`; an entry ending in `/` is a folder, any other entry is an exact path); files inside submodules are covered too; an unreadable folder fails the proof; the tree is fingerprinted before and after the slices run, and a proof whose verification left the tree changed fails (a net change only: a verify step that rebuilds a file and restores it is not caught, so keep verify commands read-only); each file's content hash and blob ids are computed from one read of its bytes; the manifest is stored and sealed at proof time, and the 06 gate compares the named commit to it using git objects only, recursing into submodules. Git's line-ending conversion is the only filter accepted, and only for paths git would convert (git reports its attribute decision for each file holding a CRLF; else `core.autocrlf`; never for `-text`); a file another filter changes (Git LFS, a clean filter) does not match, so ship that work with a PR URL, recorded as unverified |
-| Passed stages stay passed only while their artifacts are unchanged | **Enforced** | artifact hashes per gate; drift blocks every command until restored or `rewind` |
+| Passed stages stay passed only while their artifacts are unchanged | **Enforced** | artifact hashes per gate; drift blocks every command that works on or advances the run (`status` only reports it) until restored or `rewind` |
 | Verify commands can't be swapped after review | **Enforced** | `slices.json` hash locked at the 03 gate |
 | Ledgers aren't silently edited | **Tamper-evident** | sha256 hash chain; anyone with write access *can* recompute it, which is why humans approve |
 | The verdict is the verifier's, not the builder's | **Enforced** (that the dispatched process said it) | the decision is parsed from the verifier dispatch transcript and recorded in the ledger; `verdict.json` must match it |
