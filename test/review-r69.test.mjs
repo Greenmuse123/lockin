@@ -65,7 +65,8 @@ test('R69-4: indented code in a container is never a decision or a correction', 
   assert.match(g.err, /Decisions/);
   const r = await retroGate('- >     prose: sample output');
   assert.equal(r.code, 1);
-  assert.match(r.err, /has an empty list item/);
+  assert.match(r.err, /has an empty list item|"## Corrections" is empty/); // R78: indented code is blank evidence
+  assert.match(r.err, /a block quote is not supported/);
 });
 
 test('R69-5: "](" inside a tag or a code span opens no link', async () => {

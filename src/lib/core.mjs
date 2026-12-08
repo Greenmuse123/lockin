@@ -334,7 +334,7 @@ export function headings(markdown) {
       para = null;
       continue;
     }
-    const h = lines[i].match(/^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/);
+    const h = lines[i].match(/^ {0,3}(#{1,2})(?:[ \t]+([\s\S]*?))?(?:[ \t]+#+)?[ \t]*$/);
     if (h && base === 0) { // a heading inside a list item is that item's, never a document section
       out.push({ level: h[1].length, name: (h[2] || '').trim(), line: i, end: i });
       para = null;
@@ -565,7 +565,15 @@ const THEMATIC = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
  * break, with a letter or digit. (Link reference definitions are refused in governed documents.)
  */
 export function hasProse(text) {
-  return String(text || '').split('\n').some((l) => /^ {0,3}\S/.test(expandTabs(l)) && !THEMATIC.test(expandTabs(l)) && !containerCode(l) && showsText(l));
+  let open = false; // a paragraph is open, so a deeper line continues it rather than starting code
+  return String(text || '').split('\n').some((l) => {
+    const x = expandTabs(l);
+    if (!x.trim()) { open = false; return false; }
+    if (!open && !/^ {0,3}\S/.test(x)) return false; // indented code
+    if (/^ {0,3}\S/.test(x) && (THEMATIC.test(x) || /^ {0,3}(?:#{1,6}(?:[ \t]|$)|`{3,}|~{3,})/.test(x))) { open = false; return false; }
+    open = true;
+    return !containerCode(l) && showsText(l);
+  });
 }
 
 /**
@@ -637,15 +645,16 @@ export function underlineLines(markdown) {
 }
 
 export function section(markdown, name, { evidence = false } = {}) {
-  const { lines, list, delims } = headings(markdown);
+  const { lines, list, delims, indented } = headings(markdown);
   const want = exactName(name);
   const k = list.findIndex((h) => h.level === 2 && exactName(h.name) === want);
   if (k < 0) return null;
   const start = list[k].end + 1;
   const end = k + 1 < list.length ? list[k + 1].line : lines.length;
-  // As evidence (a required item or prose), fence delimiter lines are left out too; blank lines at either end
-  // are dropped, but the first line keeps its indentation (four spaces make it code, not a list item).
-  const body = lines.slice(start, end).filter((_, j) => !evidence || !delims.has(start + j));
+  // As evidence (a required item or prose), fence delimiter and indented code lines become blank lines (they
+  // still end the block above them); blank lines at either end are dropped, but the first line keeps its
+  // indentation (four spaces make it code, not a list item).
+  const body = lines.slice(start, end).map((l, j) => (evidence && (delims.has(start + j) || indented.has(start + j)) ? '' : l));
   return body.join('\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd().replace(/^[ \t]+$/, '');
 }
 
@@ -672,6 +681,8 @@ export function layoutProblems(markdown) {
   const { lines, code, delims } = headings(markdown);
   const out = [];
   const bad = (i, message) => out.push({ line: i, message });
+  const raw = splitLines(markdown);
+  if (frontMatterEnd(raw, { loose: true }) !== frontMatterEnd(raw)) bad(0, 'an opening "---" block must hold only plain "key: value" metadata; start the document with a heading or text instead');
   const MARK = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
   const HEAD = /^#{1,6}(?:[ \t]|$)/;
   let prev = 'blank';
@@ -686,7 +697,7 @@ export function layoutProblems(markdown) {
       itemCol = -1; prev = 'para'; continue;
     }
     if (delims.has(i)) {
-      if (ind > 3 || (itemCol >= 0 && ind >= itemCol) || MARK.test(x.trimStart())) bad(i, 'a fence must start at the left margin, outside a list item');
+      if (ind > 0 || MARK.test(x.trimStart())) bad(i, 'a fence must start at the left margin, outside a list item');
       itemCol = -1; prev = 'fence'; continue;
     }
     if (itemCol >= 0 && ind >= itemCol && prev !== 'para') { // the open item's own content
@@ -703,14 +714,14 @@ export function layoutProblems(markdown) {
       if (prev === 'para') bad(i, 'a list needs a blank line (or a heading) before it, not a paragraph line');
       if (/^[ \t]*$/.test(content)) bad(i, 'an empty list item is not supported; write its text on the marker line');
       else if (/^ {5,}/.test(content)) bad(i, 'a list item that opens with indented code is not supported; use a fence at the left margin');
-      else if (MARK.test(content.trimStart()) || HEAD.test(content.trimStart()) || THEMATIC.test(content) || /^(?:`{3,}|~{3,})/.test(content.trimStart())) {
+      else if (MARK.test(content.trimStart()) || HEAD.test(content.trimStart()) || THEMATIC.test(content.trimStart()) || /^(?:`{3,}|~{3,})/.test(content.trimStart())) {
         bad(i, 'a list item holds plain text only (no nested list, heading, rule or fence on its line)');
       }
       itemCol = itemContentColumn(x); prev = 'item'; continue;
     }
     if (ind >= 4 && prev !== 'para') { bad(i, 'indented code is not supported in a governed document; use a fence'); itemCol = -1; prev = 'code'; continue; }
     itemCol = -1;
-    prev = HEAD.test(x.trimStart()) ? 'heading' : 'para';
+    prev = ind <= 3 && HEAD.test(x.trimStart()) ? 'heading' : 'para';
   }
   return out;
 }
