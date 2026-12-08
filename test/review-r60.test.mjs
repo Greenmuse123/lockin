@@ -24,7 +24,7 @@ test('R60-1: an underline under a quoted list item or an HTML comment never ends
 });
 
 test('R60-2: a Setext Open questions and a later emphasized one are both seen', async () => {
-  const g = await grillGate(`# Grill\n## Decisions\n- D1: x. Why: y\nOpen\nquestions\n---\nnone\n\n## **Open questions**\n- Who owns rollback?\n`);
+  const g = await grillGate(`# Grill\n## Decisions\n- D1: x. Why: y\n\nOpen\nquestions\n---\nnone\n\n## **Open questions**\n- Who owns rollback?\n`);
   assert.equal(g.code, 1);
   assert.match(g.err, /makes that text a heading/);
   assert.match(g.err, /2 "## Open questions" sections/);

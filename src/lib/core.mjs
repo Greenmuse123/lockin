@@ -233,6 +233,7 @@ export function headings(markdown) {
   for (let i = 0; i < fm; i++) lines[i] = '';
   const delims = new Set(); // fence opener and closer lines
   const code = new Set(); // lines inside a fence
+  const lazy = new Set(); // lazy continuation lines of a list item's paragraph
   const indented = new Set(); // lines of an indented code block (four or more columns past the container, no open paragraph)
   const out = [];
   let comment = false; // inside an HTML comment block, which ends on the line holding "-->"
@@ -261,6 +262,12 @@ export function headings(markdown) {
         else { lines[i] = ''; code.add(i); } // an example is not evidence (the fence lines themselves stay)
         continue;
       }
+    }
+    // A lazy line: less indented than the list item whose paragraph is open, but no block start, so it
+    // continues that paragraph (and keeps the item). The restricted format refuses it (onlyOnce).
+    if (!blank && para && !para.quoted && para.base > 0 && lead(line) < para.base && !BLOCK_START.test(line) && !THEMATIC.test(line)) {
+      lazy.add(i);
+      continue;
     }
     if (!blank) while (list.length && lead(line) < list[list.length - 1]) list.pop();
     let base = blank || !list.length ? 0 : list[list.length - 1];
@@ -305,9 +312,10 @@ export function headings(markdown) {
       const q = rest.match(/^(?: {0,3}> ?)+/)[0]; // every nested quote marker, each with its one space of padding
       const depth = (q.match(/>/g) || []).length;
       const inner = rest.slice(q.length);
+      const cont = para && para.quoted && para.qbase === base && depth <= para.depth; // continues the open quoted paragraph
       if (/^[ \t]*$/.test(inner)) para = null;
-      else if (/^ {4}/.test(inner) && !(para && para.quoted && depth <= para.depth)) { indented.add(i); para = null; }
-      else para = { quoted: true, depth };
+      else if (/^ {4}/.test(inner) && !cont) { indented.add(i); para = null; }
+      else if (!cont) para = { quoted: true, depth, qbase: base }; // a lazy line keeps the paragraph's own depth
       continue;
     }
     if (marked && /^ {4}/.test(rest)) { indented.add(i); para = null; continue; } // "-     code": the item opens with code
@@ -325,13 +333,17 @@ export function headings(markdown) {
       para = null;
       continue;
     }
+    if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(rest)) { para = null; continue; } // a level 3-6 heading ends a paragraph too
     if (blank || (under && under[1][0] === '-')) para = null; // a lone "=" with nothing to underline is text
     else if (para && para.quoted) continue; // a lazy line of the quoted paragraph
     else if (para && para.base === base) para.text.push(rest.trim());
     else para = { start: i, base, text: [rest.trim()] };
   }
-  return { lines, list: out, delims, code, indented };
+  return { lines, list: out, delims, code, indented, lazy };
 }
+
+/** A line that starts a block (and so never lazily continues a paragraph): a list item, heading, quote or fence. */
+const BLOCK_START = /^ {0,3}(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|#{1,6}(?:[ \t]|$)|>|`{3,}|~{3,})/;
 
 /** Line endings normalized (CRLF and a bare CR are each one line break), the same for every reader. */
 export function splitLines(markdown) {
@@ -646,7 +658,7 @@ export function listItems(text) {
   return text
     .split('\n')
     .map((l) => {
-      if (/^[ \t]*$/.test(l)) { ctx = 'none'; return null; }
+      if (/^[ \t]*$/.test(l) || /^ {0,3}#{1,6}(?:[ \t]|$)/.test(l)) { ctx = 'none'; return null; } // a heading ends a paragraph and a list
       if (containerCode(l)) return null; // indented code (in a container too) is not an item
       const item = listItemText(l); // every character, a pasted line separator too
       const m = expandTabs(l).match(/^ {0,3}(?:[-*+]|(\d{1,9})[.)])/);

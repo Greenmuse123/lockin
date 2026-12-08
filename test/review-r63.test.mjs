@@ -96,6 +96,7 @@ test('R63-6: a contract saved with a BOM keeps its inputs, and one with no closi
 });
 
 test('R63-7: a bare CR then CRLF is two line breaks, so a rule after them has its blank line', async () => {
-  const g = await grillGate(GRILL.replace('## Open questions', 'more notes\r\r\n---\r\n\r\n## Open questions'));
+  // R74: a blank line first, so "more notes" is a paragraph, not a lazy continuation of the decision item.
+  const g = await grillGate(GRILL.replace('## Open questions', '\nmore notes\r\r\n---\r\n\r\n## Open questions'));
   assert.equal(g.code, 3, g.err);
 });

@@ -205,9 +205,10 @@ const hiddenTag = (t) => { const { name, attrs } = tagParts(t); return HIDDEN_EL
 function onlyOnce(md, file, names, fail) {
   // HTML a reader does not see as written (a comment, or a block such as <pre> or <details>) is refused
   // outside code rather than interpreted; a governed document is plain Markdown.
-  const { code, delims, indented } = headings(md);
+  const { code, delims, indented, lazy } = headings(md);
+  for (const i of lazy) fail(`${file}:${i + 1}: a line continuing a list item must be indented to the item's text (a lazy continuation is not supported)`);
   splitLines(md).forEach((l, i) => {
-    if (code.has(i) || delims.has(i) || indented.has(i)) return; // code is literal: nothing in it is interpreted
+    if (code.has(i) || delims.has(i) || indented.has(i) || lazy.has(i)) return; // code is literal: nothing in it is interpreted
     // Container content: after any mix of quote and list markers (a list item inside a quote, and the reverse).
     const prefix = l.match(CONTAINER)[0];
     const content = l.slice(prefix.length);
