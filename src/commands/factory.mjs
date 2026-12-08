@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, kernelPath, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
+  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
 } from '../lib/core.mjs';
 import { DEFAULT_CONFIG, LANES, assertNoDrift, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
 import { appendEvent } from '../lib/ledger.mjs';
@@ -144,13 +144,17 @@ export async function init({ flags, io }) {
   const report = { created: [], appended: [], updated: [], kept: [], notes: [] };
   const created = [];
   const backups = new Map(); // file identity -> { path, bytes } of the original, saved before the first edit
-  const identity = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+  // The same file, whatever names lead to it (a symlink or a hard link): device and inode of its real path.
+  const identity = (p) => { try { const s = fs.statSync(fs.realpathSync.native(p), { bigint: true }); return `${s.dev}:${s.ino}`; } catch { return `path:${p}`; } };
+  const createdIds = new Set();
   const save = (abs, rel) => {
     const bytes = fs.readFileSync(abs);
     // Editing goes through a UTF-8 string: a file in another encoding (UTF-16 with a BOM, say) would be
     // rewritten lossily, so it is refused before anything is written.
-    if (!Buffer.from(bytes.toString('utf8')).equals(bytes)) throw new LockinError(`${rel} is not UTF-8 text; init will not edit it (convert it to UTF-8, or add the lockin block by hand)`, 'E_INIT');
+    // NUL bytes mean another encoding even when they decode (UTF-16 without a BOM is valid UTF-8 byte by byte).
+    if (bytes.includes(0) || !Buffer.from(bytes.toString('utf8')).equals(bytes)) throw new LockinError(`${rel} is not UTF-8 text; init will not edit it (convert it to UTF-8, or add the lockin block by hand)`, 'E_INIT');
     const key = identity(abs);
+    if (createdIds.has(key)) return; // created by this init (reached again through a link): rollback removes it
     if (!backups.has(key)) backups.set(key, { path: abs, bytes });
   };
   try {
@@ -163,6 +167,7 @@ export async function init({ flags, io }) {
       if (existing === null) {
         writeText(item.abs, item.mode === 'block' ? blockOf(item.content) : item.content);
         created.push(item.abs);
+        createdIds.add(identity(item.abs));
         report.created.push(item.rel);
         continue;
       }
@@ -212,8 +217,19 @@ export async function init({ flags, io }) {
       }
     }
   } catch (e) {
-    for (const f of created.reverse()) fs.rmSync(f, { force: true });
-    for (const { path: f, bytes } of [...backups.values()].reverse()) fs.writeFileSync(f, bytes); // the original bytes
+    // Every step is attempted: one file that cannot be restored must not leave the others edited.
+    const unrestored = [];
+    for (const { path: f, bytes } of [...backups.values()].reverse()) {
+      try {
+        if (!fs.readFileSync(f).equals(bytes)) fs.writeFileSync(f, bytes); // the original bytes
+      } catch (err) {
+        unrestored.push(`${path.relative(target, f)} (${err.code || err.message})`);
+      }
+    }
+    for (const f of created.reverse()) {
+      try { fs.rmSync(f, { force: true }); } catch (err) { unrestored.push(`${path.relative(target, f)} (${err.code || err.message})`); }
+    }
+    if (unrestored.length) throw new LockinError(`init failed: ${e.message}; rollback could not restore: ${unrestored.join(', ')}`, 'E_INIT', 'restore those files from git');
     throw new LockinError(`init failed and was rolled back: ${e.message}`, 'E_INIT');
   }
   const show = (label, list) => { if (list.length) io.out(`${label} (${list.length}): ${list.filter((r) => !r.startsWith('factory/tool/')).join(', ')}${list.some((r) => r.startsWith('factory/tool/')) ? ' + factory/tool/**' : ''}`); };
@@ -254,84 +270,52 @@ function underSkipped(dir, p) {
 }
 
 /**
- * Whether an input belongs to a skipped stage: as declared (a file named under this run's folder for that
- * stage, even if it links elsewhere) or as resolved (an alias that leads into it).
+ * The quick-lane walk: look `given` up under `root` the way the kernel does, one component at a time. A
+ * link's target goes back on the queue of pending components (so links inside it are met one by one), with
+ * one 40-link budget for the whole lookup, and `..` goes to the parent of where the walk really is. On
+ * Windows `..` is applied to the spelling first, as Windows does. Returns every link crossed (where the link
+ * itself sits) and where the lookup ends: the resolved file, the spelled rest of a lookup that stops at a
+ * missing name, or null when the kernel would fail the lookup (`..` after a missing name, a name below a
+ * file, too many links).
  */
-function skippedInput(dir, declared, target) {
-  if (declared !== null && underSkipped(dir, declared)) return true;
-  if (target === null) return false;
-  if (underSkipped(dir, target)) return true;
-  // A link chain (docs/x -> {run}/02-spec/spec.md -> archive/spec.md): every hop is compared, not just the end.
-  for (let p = target, hops = 0; hops < 40; hops++) {
-    let next;
-    try { if (!fs.lstatSync(p).isSymbolicLink()) break; next = path.resolve(path.dirname(p), fs.readlinkSync(p)); } catch { break; }
-    if (underSkipped(dir, next)) return true;
-    p = next;
-  }
-  // A file linked straight into the skipped folder: compare where it really is, not its alias's parents.
-  let real = null;
-  try { real = kernelPath(target); } catch { /* not comparable */ }
-  return real !== null && underSkipped(dir, real);
-}
-
-/**
- * Where the input is declared: on POSIX the part up to the last `..` is resolved the way the kernel does (a
- * `..` after a link goes where the link leads); everything after it stays as written, links and `.`
- * included, so an input named under a stage folder is still "declared under" it. Null when the kernel
- * cannot resolve that part.
- */
-function declaredPath(root, given) {
-  if (process.platform === 'win32') return path.resolve(root, given);
-  const spelled = path.isAbsolute(given) ? given : `${root}/${given}`;
-  const parts = spelled.split('/');
-  const last = parts.lastIndexOf('..');
-  if (last === -1) return path.resolve(spelled);
-  let head = null;
-  try { head = kernelPath(parts.slice(0, last + 1).join('/')); } catch { /* not comparable */ }
-  return head === null ? null : path.join(head, ...parts.slice(last + 1).filter((s) => s && s !== '.'));
-}
-
-/**
- * Every place the kernel passes through while looking up `given` under `root`: at each link met on the way
- * (a folder or the file itself, every hop of a chain), its destination with the rest of the spelling
- * appended, and finally the end of the walk. `.` is ignored and `..` goes to the parent of where the walk
- * really is (POSIX); on Windows `..` is applied to the spelling first, as Windows does.
- */
-function lookupHops(root, given) {
+function walkInput(root, given) {
   const win = process.platform === 'win32';
   const sep = win ? /[\\/]/ : /\//;
   const split = (p) => String(p).split(sep).filter((s) => s && s !== '.');
   const spelled = win ? path.resolve(root, given) : (String(given).startsWith('/') ? String(given) : `${root}/${given}`);
-  // The lookup as the kernel does it: a queue of pending components; a link's target is put back on the
-  // queue (so links inside it are met one by one), with one link budget for the whole lookup.
   let cur = path.parse(spelled).root;
   let pending = split(spelled.slice(cur.length));
-  const hops = [];
-  // A spelling of the same file is recorded only when no `..` is still pending: its folders are then the
-  // ones the file is really under (a `..` not yet applied would make that spelling name another place).
-  const note = () => { if (!pending.includes('..')) hops.push(path.join(cur, ...pending)); };
-  note();
+  const crossed = [];
   let links = 0;
   while (pending.length) {
     const c = pending.shift();
-    if (c === '..') { cur = path.dirname(cur); note(); continue; }
+    if (c === '..') { cur = path.dirname(cur); continue; }
     const next = path.join(cur, c);
     let st = null;
-    try { st = fs.lstatSync(next); } catch { /* missing: the rest is only spelling */ }
-    if (st && st.isSymbolicLink()) {
-      if (++links > 40) break;
+    try { st = fs.lstatSync(next); } catch { /* missing */ }
+    if (!st) return { crossed, end: pending.includes('..') ? null : path.join(next, ...pending) };
+    if (st.isSymbolicLink()) {
+      if (++links > 40) return { crossed, end: null };
+      crossed.push(next);
       const target = fs.readlinkSync(next);
       if (path.isAbsolute(target)) {
         cur = path.parse(target).root;
         pending = [...split(target.slice(cur.length)), ...pending];
       } else pending = [...split(target), ...pending];
-      note();
       continue;
     }
+    if (pending.length && !st.isDirectory()) return { crossed, end: null }; // a name below a file: ENOTDIR
     cur = next;
-    note();
   }
-  return hops;
+  return { crossed, end: cur };
+}
+
+/**
+ * Whether an input belongs to a stage the run's lane skips: the lookup ends in that stage's folder, or
+ * crosses a link that sits in it. A lookup the kernel fails belongs nowhere: collectInput reports it.
+ */
+function skippedInput(dirs, walk) {
+  return dirs.some((dir) => (walk.end !== null && underSkipped(dir, walk.end)) || walk.crossed.some((p) => underSkipped(dir, p)));
 }
 
 function collectInput(root, runDir, spec, skip = () => false) {
@@ -371,16 +355,12 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
   const title = run.events[0] && run.events[0].type === 'run_created' ? run.events[0].title : '';
   if (skipped.length) parts.push({ rel: 'quick lane', text: `This is a quick-lane run (no ${skipped.join(', ')}). What it is for: "${title}". slices.json holds its acceptance criteria.` });
   const runRel = path.relative(root, run.dir).replace(/\\/g, '/');
-  const isSkipped = (given) => {
-    let target = null;
-    try { target = insideRoot(root, given); } catch { /* collectInput reports it */ }
-    const hops = lookupHops(root, given);
-    return skipped.some((id) => skippedInput(path.join(run.dir, id), declaredPath(root, given), target) || hops.some((h) => underSkipped(path.join(run.dir, id), h)));
-  };
+  const skippedDirs = skipped.map((id) => path.join(run.dir, id));
+  const isSkipped = (given) => skippedInput(skippedDirs, walkInput(root, given));
   for (const spec of data.inputs || []) {
-    // Only this run's own artifacts of a skipped stage ({run}/02-spec/...); shared references stay. Both the
-    // declared path and the path collectInput would read (insideRoot) are compared with the skipped folder
-    // by file identity, so a link either way, a `..` spelling or another case of its name (on a
+    // Only this run's own artifacts of a skipped stage ({run}/02-spec/...); shared references stay. One
+    // walk decides (walkInput): where the lookup really ends and every link it crosses are compared with the
+    // skipped folders by file identity, so a link either way or another case of a folder's name (on a
     // case-insensitive Windows folder) is the same folder, and a case-distinct folder is not.
     const given = String(spec).replace(/\?$/, '').replace('{run}', runRel);
     if (isSkipped(given)) continue;
