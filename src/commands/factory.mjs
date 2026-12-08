@@ -133,6 +133,9 @@ function blockOf(content) {
   return `${MARK_START}\n${content.trim()}\n${MARK_END}\n`;
 }
 
+/** How init writes a new file's contents (replaceable in tests, to simulate a write that fails part way). */
+export const _initWrite = { write: (fd, text) => fs.writeSync(fd, text) };
+
 export async function init({ flags, io }) {
   const target = path.resolve(io.cwd, flags.dir || '.');
   if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) throw new LockinError(`not a directory: ${target}`, 'E_USAGE');
@@ -165,9 +168,13 @@ export async function init({ flags, io }) {
       }
       const existing = fs.existsSync(item.abs) ? fs.readFileSync(item.abs, 'utf8') : null;
       if (existing === null) {
-        writeText(item.abs, item.mode === 'block' ? blockOf(item.content) : item.content);
+        // Created exclusively and recorded before any byte is written, so a write that fails part way
+        // (a full disk) still leaves the partial file for rollback to remove.
+        fs.mkdirSync(path.dirname(item.abs), { recursive: true });
+        const fd = fs.openSync(item.abs, 'wx');
         created.push(item.abs);
         createdIds.add(identity(item.abs));
+        try { _initWrite.write(fd, item.mode === 'block' ? blockOf(item.content) : item.content); } finally { fs.closeSync(fd); }
         report.created.push(item.rel);
         continue;
       }
@@ -281,23 +288,33 @@ function underSkipped(dir, p) {
 function walkInput(root, given) {
   const win = process.platform === 'win32';
   const sep = win ? /[\\/]/ : /\//;
-  const split = (p) => String(p).split(sep).filter((s) => s && s !== '.');
-  const spelled = win ? path.resolve(root, given) : (String(given).startsWith('/') ? String(given) : `${root}/${given}`);
+  // A trailing `/` or `/.` asks for a folder: DIR stays on the queue after the last name, so a file there is a
+  // failed lookup (ENOTDIR), as in the kernel, even when the name came from a link target.
+  const DIR = '\0dir';
+  const split = (p) => {
+    const parts = String(p).split(sep).filter((s) => s && s !== '.');
+    return sep.test(String(p).slice(-1)) || /(^|[\\/])\.$/.test(String(p)) ? [...parts, DIR] : parts;
+  };
+  const spelled = win ? path.resolve(root, given) + (/[\\/]\.?$/.test(String(given)) ? path.sep : '') : (String(given).startsWith('/') ? String(given) : `${root}/${given}`);
   let cur = path.parse(spelled).root;
   let pending = split(spelled.slice(cur.length));
   const crossed = [];
   let links = 0;
   while (pending.length) {
     const c = pending.shift();
+    if (c === DIR) continue; // reached only when cur is a folder (checked below)
     if (c === '..') { cur = path.dirname(cur); continue; }
     const next = path.join(cur, c);
     let st = null;
     try { st = fs.lstatSync(next); } catch { /* missing */ }
-    if (!st) return { crossed, end: pending.includes('..') ? null : path.join(next, ...pending) };
+    if (!st) return { crossed, end: pending.includes('..') ? null : path.join(next, ...pending.filter((s) => s !== DIR)) };
     if (st.isSymbolicLink()) {
       if (++links > 40) return { crossed, end: null };
       crossed.push(next);
-      const target = fs.readlinkSync(next);
+      // Read as bytes: a target that is not UTF-8 cannot be followed as text, so it is refused, not guessed.
+      const raw = fs.readlinkSync(next, { encoding: 'buffer' });
+      const target = raw.toString();
+      if (!Buffer.from(target).equals(raw)) throw new LockinError(`input ${given} goes through a link whose target is not valid UTF-8: ${path.relative(root, next)}`, 'E_PATH');
       if (path.isAbsolute(target)) {
         cur = path.parse(target).root;
         pending = [...split(target.slice(cur.length)), ...pending];
@@ -315,7 +332,18 @@ function walkInput(root, given) {
  * crosses a link that sits in it. A lookup the kernel fails belongs nowhere: collectInput reports it.
  */
 function skippedInput(dirs, walk) {
-  return dirs.some((dir) => (walk.end !== null && underSkipped(dir, walk.end)) || walk.crossed.some((p) => underSkipped(dir, p)));
+  if (walk.end === null) return false; // a failed lookup is reported, whatever it crossed on the way
+  return dirs.some((dir) => underSkipped(dir, walk.end) || walk.crossed.some((entry) => linkSitsIn(dir, entry)));
+}
+
+/**
+ * Whether the link entry `entry` sits in the skipped folder `dir`: its parent folder is that folder (or
+ * under it), or it is that folder's own entry. The link itself is never followed for this.
+ */
+function linkSitsIn(dir, entry) {
+  const parent = path.dirname(entry);
+  if (underSkipped(dir, parent)) return true;
+  return path.basename(entry) === path.basename(dir) && fileId(parent) !== null && fileId(parent) === fileId(path.dirname(dir));
 }
 
 function collectInput(root, runDir, spec, skip = () => false) {
