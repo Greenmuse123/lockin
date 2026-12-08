@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   FACTORY_DIR, LockinError, estimateTokens, insideRoot, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
 } from '../lib/core.mjs';
-import { DEFAULT_CONFIG, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
+import { DEFAULT_CONFIG, assertNoDrift, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
 import { appendEvent } from '../lib/ledger.mjs';
 import { runAllChecks, stubSource } from '../lib/checks.mjs';
 import { lockedSlices } from '../lib/gates.mjs';
@@ -174,7 +174,7 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
   const stage = stageById(stageId);
   if (!stage) throw new LockinError(`unknown stage "${stageId}"`, 'E_USAGE');
   const contractRel = `${FACTORY_DIR}/stages/${stageId}/CONTEXT.md`;
-  const contract = readText(path.join(root, contractRel));
+  const contract = readText(insideRoot(root, contractRel)); // a linked contract must not pull in outside files
   if (contract === null) throw new LockinError(`missing contract ${contractRel}`, 'E_CONTRACT', 'lockin init');
   const { data, body } = parseFrontMatter(contract);
   const parts = [{ rel: contractRel, text: body }];
@@ -205,6 +205,7 @@ export async function context({ flags, io }) {
   const root = requireRoot(io.cwd);
   const cfg = loadConfig(root);
   const run = openRun(root, flags.run);
+  assertNoDrift(run); // never hand an agent an approved artifact that changed after its gate
   const stageId = flags.stage || run.stageId;
   if (stageId === 'done') throw new LockinError('run is done; pass --stage', 'E_USAGE');
   const ctx = buildContext(root, cfg, run, stageId, flags.slice);
@@ -273,13 +274,13 @@ export async function doctor({ flags, io }) {
     const hook = pre && readText(path.join(pre, 'pre-commit'));
     add(hook && hook.includes('lockin') ? 'ok' : 'warn', 'git pre-commit runs lockin check', `${CLI} hooks install --git`);
     const settings = readJson(path.join(root, '.claude', 'settings.json'));
-    add(hasHook(settings, 'PreToolUse', GUARD_HOOK) ? 'ok' : 'warn', 'Claude Code guard hook installed', `${CLI} hooks install --claude (or install the lockin plugin)`);
+    add(hasHook(settings, 'PreToolUse', GUARD_HOOK, GUARD_MATCHER) ? 'ok' : 'warn', 'Claude Code guard hook installed as lockin writes it (matcher, onFailure: block; needs Claude Code 2.1.295+)', `${CLI} hooks install --claude (repairs an edited entry; or install the lockin plugin)`);
   }
   if (cfg) {
     const used = [...new Set(Object.values(cfg.roles))];
     for (const name of used) {
       const a = cfg.adapters[name];
-      const found = resolveCommand(a.cmd, io.env);
+      const found = resolveCommand(a.cmd, io.env, root); // same resolution as dispatch, from any subfolder
       add(found ? 'ok' : 'warn', `adapter ${name}: ${a.cmd} ${found ? `at ${found}` : 'not on PATH'}`, found ? null : `install ${a.cmd}, or point roles at another adapter in factory/config.json`);
     }
     const b = cfg.adapters[cfg.roles.builder];
@@ -327,10 +328,13 @@ const PRE_COMMIT = `#!/bin/sh
 exec node factory/lockin.mjs check
 `;
 
-function hasHook(settings, event, hook) {
+const isLockinHook = (h, hook) => h && h.command === hook.command && JSON.stringify(h.args) === JSON.stringify(hook.args);
+
+/** True only when lockin's entry is present exactly as installed: same matcher, same hook, same onFailure. */
+function hasHook(settings, event, hook, matcher) {
   const list = (settings && settings.hooks && settings.hooks[event]) || [];
-  const want = JSON.stringify(hook.args);
-  return list.some((e) => (e.hooks || []).some((h) => h.command === hook.command && JSON.stringify(h.args) === want));
+  return list.some((e) => (matcher === undefined || e.matcher === matcher)
+    && (e.hooks || []).some((h) => isLockinHook(h, hook) && h.onFailure === hook.onFailure && h.type === hook.type));
 }
 
 // Exec form (command + args, no shell): shell-form hooks are unreliable on Windows.
@@ -365,7 +369,12 @@ export async function hooks({ args, flags, io }) {
     settings.hooks = settings.hooks || {};
     const ensure = (event, entry) => {
       settings.hooks[event] = settings.hooks[event] || [];
-      if (!hasHook(settings, event, entry.hooks[0])) settings.hooks[event].push(entry);
+      if (hasHook(settings, event, entry.hooks[0], entry.matcher)) return;
+      // Repair: drop any edited copy of lockin's hook (narrowed matcher, missing onFailure), keep everything else.
+      settings.hooks[event] = settings.hooks[event]
+        .map((e) => ({ ...e, hooks: (e.hooks || []).filter((h) => !isLockinHook(h, entry.hooks[0])) }))
+        .filter((e) => e.hooks.length);
+      settings.hooks[event].push(entry);
     };
     ensure('PreToolUse', { matcher: GUARD_MATCHER, hooks: [GUARD_HOOK] });
     ensure('SessionStart', { hooks: [BRIEF_HOOK] });
@@ -385,23 +394,28 @@ const SHELL_RULES = [
   [/lockin(\.mjs)?["']?\s+approve\b/i, 'approval belongs to a human in their own terminal, not an agent'],
   [/LOCKIN_APPROVE_NONINTERACTIVE/i, 'agents may not use the non-interactive approval escape'],
   [/\bgit\s+push\b[^\n;&|]*\s(--force(?!-with-lease)|-f)(\s|$)/i, 'no force pushes; use --force-with-lease on your own branch if you must'],
-  [new RegExp(`${WRITERS}[^\\n]*(ledger\\.ndjson|lessons\\.ndjson|runs[\\\\/]current|run\\.json)`, 'i'), 'run ledgers are evidence; change them only through lockin commands'],
-  [new RegExp(`${WRITERS}[^\\n]*factory[\\\\/](tool[\\\\/]|config\\.json)`, 'i'), 'factory/tool and factory/config.json are human-owned'],
 ];
 
-const PATH_RULES = [
-  [/factory\/runs\/[^/]+\/(ledger\.ndjson|run\.json)$/, 'run ledgers are evidence; change them only through lockin commands'],
-  [/factory\/(runs\/current|lessons\.ndjson)$/, 'managed by lockin; use lockin new / --run / learn'],
-  [/factory\/tool\//, 'factory/tool is the enforcer; upgrade it with lockin init --upgrade'],
-  [/factory\/config\.json$/, 'factory/config.json (models, independence, budgets) is human-owned'],
-  [/\.claude\/settings(\.local)?\.json$/, 'agents may not edit their own hook settings'],
-  [/\.git\/hooks\//, 'agents may not edit git hooks'],
+// One list of protected paths, used for file tools AND for shell commands that write.
+// Patterns run against lowercased, forward-slash text. `$E` marks "end of the path".
+const PROTECTED = [
+  ['factory/runs/[^/\\s"\']+/(ledger\\.ndjson|run\\.json)$E', 'run ledgers are evidence; change them only through lockin commands'],
+  ['factory/(runs/current|lessons\\.ndjson)$E', 'managed by lockin; use lockin new / --run / learn'],
+  ['factory/tool/', 'factory/tool is the enforcer; upgrade it with lockin init --upgrade'],
+  ['factory/lockin\\.mjs$E', 'factory/lockin.mjs is the launcher every hook runs; it is human-owned'],
+  ['factory/config\\.json$E', 'factory/config.json (models, independence, budgets) is human-owned'],
+  ['\\.claude/settings(\\.local)?\\.json$E', 'agents may not edit their own hook settings'],
+  ['\\.git/hooks/', 'agents may not edit git hooks'],
 ];
+const PATH_RULES = PROTECTED.map(([p, why]) => [new RegExp(p.replace('$E', '$')), why]);
+const SHELL_WRITE_RULES = PROTECTED.map(([p, why]) => [new RegExp(`${WRITERS}[^\\n]*${p.replace('$E', '(?=$|[\\s"\'`;|&)>])')}`, 'm'), why]);
 
 export function guardDecision(payload) {
   const input = payload && payload.tool_input ? payload.tool_input : {};
   if (payload && /^(Bash|PowerShell)$/.test(payload.tool_name) && typeof input.command === 'string') {
     for (const [re, why] of SHELL_RULES) if (re.test(input.command)) return { block: true, why };
+    const norm = input.command.replace(/\\/g, '/').toLowerCase();
+    for (const [re, why] of SHELL_WRITE_RULES) if (re.test(norm)) return { block: true, why };
   }
   const p = input.file_path || input.notebook_path || input.path;
   if (typeof p === 'string') {

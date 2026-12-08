@@ -65,7 +65,7 @@ test('the vendored CLI runs standalone from the target repo', async () => {
   const dir = await repo();
   const { execFileSync } = await import('node:child_process');
   const out = execFileSync(process.execPath, ['factory/lockin.mjs', 'check'], { cwd: dir }).toString();
-  assert.match(out, /3\/3 checks passed/);
+  assert.match(out, /4\/4 checks passed/);
 });
 
 // ---------- context ----------

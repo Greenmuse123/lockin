@@ -3,9 +3,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { listItems, placeholders, readJson, readText, section, sha256 } from './core.mjs';
-import { bundleHash, normalizeModel } from './factory.mjs';
+import { HASH_FORMAT, bundleHash, normalizeModel } from './factory.mjs';
 import { runArgv } from './exec.mjs';
-import { treeFingerprint } from './fingerprint.mjs';
+import { commitDrift, treeFingerprint } from './fingerprint.mjs';
 import { checkFiles, loadCheck, runAllChecks, selfTest } from './checks.mjs';
 
 // ---------- shared helpers ----------
@@ -109,7 +109,7 @@ export function orderSlices(slices) {
 }
 
 export function slicesGateHash(run) {
-  const pass = run.events.filter((e) => e.type === 'gate_pass' && e.stage === '03-slice').pop();
+  const pass = run.evidence('03-slice').filter((e) => e.type === 'gate_pass' && e.stage === '03-slice').pop();
   return pass ? pass.slicesHash : null;
 }
 
@@ -143,26 +143,14 @@ function git(root, args) {
 
 /** The first hex token in ship.md that names a real commit in this repo. */
 export function shippedCommit(root, md) {
-  for (const m of md.matchAll(/\b[0-9a-f]{7,40}\b/g)) {
+  // 40 hex for SHA-1 repositories, 64 for SHA-256 ones; git decides whether it names a commit.
+  for (const m of md.matchAll(/\b[0-9a-f]{7,64}\b/g)) {
     try {
       return git(root, ['rev-parse', '--verify', '--quiet', `${m[0]}^{commit}`]);
     } catch {
       /* not a commit here */
     }
   }
-  return null;
-}
-
-/** Why the commit differs from the working tree outside factory/runs, or null when it matches. */
-export function commitDrift(root, sha, exclude) {
-  const pathspec = ['.', ...exclude.map((p) => `:(exclude)${p.replace(/\/$/, '')}`)];
-  try {
-    execFileSync('git', ['diff', '--quiet', sha, '--', ...pathspec], { cwd: root, stdio: 'ignore' });
-  } catch {
-    return 'tracked files differ from the working tree';
-  }
-  const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '--', ...pathspec]);
-  if (untracked) return `uncommitted files were part of the proof: ${untracked.split('\n').slice(0, 3).join(', ')}`;
   return null;
 }
 
@@ -195,10 +183,14 @@ const VALIDATORS = {
       const body = section(md, s);
       if (body === null || !body.trim()) fail(`spec.md needs a non-empty "## ${s}" section`);
     }
-    const items = listItems(section(md, 'Acceptance criteria') || '');
-    const criteria = items.filter((i) => /^\[ \]\s+\S/.test(i));
-    if (criteria.length === 0) fail('acceptance criteria must be unchecked checkbox items: "- [ ] user can ..."');
+    const body = section(md, 'Acceptance criteria') || '';
+    const items = listItems(body);
+    if (items.length === 0) fail('acceptance criteria must be unchecked checkbox items: "- [ ] user can ..."');
     if (items.some((i) => /^\[[xX]\]/.test(i))) fail('acceptance criteria start unchecked ("- [ ]"); nothing is proven yet at 02-spec');
+    for (const i of items.filter((x) => !/^\[[ xX]\]\s+\S/.test(x))) fail(`every acceptance criterion is a "- [ ]" checkbox; this one is not: "${i}"`);
+    for (const l of body.split('\n').filter((x) => x.trim() && !/^\s*(?:[-*+]|\d+[.)])\s+/.test(x))) {
+      fail(`"## Acceptance criteria" holds only checkbox items; stray text: "${l.trim()}"`);
+    }
     noPlaceholders(md, 'spec.md', fail);
   },
 
@@ -220,7 +212,7 @@ const VALIDATORS = {
     const locked = lockedSlices(run);
     if (locked.error) return fail(locked.error);
     for (const s of locked.slices) {
-      const ev = run.events.filter((e) => e.type === 'verify' && e.slice === s.id && e.slicesHash === locked.hash);
+      const ev = run.evidence('04-build').filter((e) => e.type === 'verify' && e.slice === s.id && e.slicesHash === locked.hash);
       const firstRed = ev.findIndex((e) => !e.ok);
       const firstGreen = ev.findIndex((e) => e.ok);
       if (firstGreen === -1) fail(`slice "${s.id}": no passing verify recorded (lockin verify --slice ${s.id})`);
@@ -235,8 +227,9 @@ const VALIDATORS = {
 
   async '05-prove'(ctx) {
     const { root, cfg, run, fail } = ctx;
-    const proof = run.events.filter((e) => e.type === 'proof').pop();
-    if (!proof) return fail('no proof recorded (lockin prove)');
+    const evidence = run.evidence('05-prove');
+    const proof = evidence.filter((e) => e.type === 'proof').pop();
+    if (!proof) return fail('no proof recorded since this stage opened (lockin prove)');
     if (!proof.ok) fail('latest proof failed; fix and re-run lockin prove');
     const now = treeFingerprint(root, cfg.fingerprintExclude);
     if (now.hash !== proof.fingerprint) fail('the working tree changed after the latest proof; re-run lockin prove');
@@ -249,13 +242,19 @@ const VALIDATORS = {
       const b = normalizeModel(verdict.builder_model);
       const v = normalizeModel(verdict.verifier_model);
       if (cfg.independence && b === v) fail(`independence: verifier model "${v}" equals builder model "${b}"`);
-      const lastBuild = run.events.filter((e) => e.type === 'dispatch' && e.role === 'builder').pop();
-      const proofIdx = run.events.lastIndexOf(proof);
-      const lastVerify = run.events.slice(proofIdx + 1).filter((e) => e.type === 'dispatch' && e.role === 'verifier' && e.code === 0).pop();
+      const lastBuild = run.evidence('04-build').filter((e) => e.type === 'dispatch' && e.role === 'builder').pop();
+      const lastVerify = evidence.slice(evidence.indexOf(proof) + 1).filter((e) => e.type === 'dispatch' && e.role === 'verifier' && e.code === 0).pop();
       if (lastBuild && normalizeModel(lastBuild.model) !== b) fail(`builder_model "${b}" does not match the dispatched builder "${lastBuild.model}"`);
       if (lastVerify && normalizeModel(lastVerify.model) !== v) fail(`verifier_model "${v}" does not match the dispatched verifier "${lastVerify.model}"`);
-      if (cfg.requireDispatchedVerifier && !lastVerify) {
-        fail('no successful verifier dispatch after the latest proof: run `lockin dispatch verifier` (or set requireDispatchedVerifier: false to accept a self-declared verifier)');
+      if (cfg.requireDispatchedVerifier) {
+        if (!lastVerify) {
+          fail('no successful verifier dispatch after the latest proof: run `lockin dispatch verifier` (or set requireDispatchedVerifier: false to accept a self-declared verifier)');
+        } else if (!lastVerify.decision) {
+          fail(`the dispatched verifier printed no verdict line (see ${lastVerify.transcript}); it must print LOCKIN_VERDICT {"verdict":"SHIP" or "REWORK","proof":"<hash>"}`);
+        } else {
+          if (lastVerify.decision !== verdict.verdict) fail(`verdict.json says "${verdict.verdict}" but the dispatched verifier said "${lastVerify.decision}"`);
+          if (lastVerify.decisionProof !== proof.hash) fail('the dispatched verifier judged a different proof than the latest one');
+        }
       }
     }
     if (!readText(artifactPath(run, '05-prove', 'proof.md'))) fail('05-prove/proof.md missing (what the verifier checked, and how)');
@@ -266,8 +265,8 @@ const VALIDATORS = {
     const md = readText(artifactPath(run, '06-ship', 'ship.md'));
     if (md === null) return fail('06-ship/ship.md missing');
     noPlaceholders(md, 'ship.md', fail);
-    const proof = run.events.filter((e) => e.type === 'proof' && e.ok).pop();
-    if (!proof) return fail('no passing proof in this run');
+    const proof = run.evidence('05-prove').filter((e) => e.type === 'proof').pop();
+    if (!proof || !proof.ok) return fail('no passing proof in this run');
     if (treeFingerprint(root, cfg.fingerprintExclude).hash !== proof.fingerprint) {
       fail('the code changed after it was proven; what ships must be what was proven (lockin rewind 05-prove, then prove again)');
     }
@@ -279,7 +278,8 @@ const VALIDATORS = {
     } else if (!url) {
       fail('ship.md must name a commit SHA that exists in this repo, or a pull/merge request URL');
     }
-    if (sha || url) ctx.info.shipped = sha ? `commit ${sha}` : `pr ${url[0]} (not verified offline)`;
+    if (sha) Object.assign(ctx.info, { shipped: `commit ${sha}`, shipVerified: true });
+    else if (url) Object.assign(ctx.info, { shipped: `pr ${url[0]}`, shipVerified: false });
     const results = await runAllChecks(root, cfg);
     for (const r of results.filter((x) => !x.ok)) fail(`check "${r.id}" fails: ${r.message}`);
   },
@@ -290,6 +290,7 @@ const VALIDATORS = {
     if (md === null) return fail('07-retro/retro.md missing');
     const body = section(md, 'Corrections');
     if (body === null) return fail('retro.md needs a "## Corrections" section (each item ends in "check: <id>" or "prose: <why>", or write "none")');
+    if (!body.trim()) return fail('"## Corrections" is empty: list each correction, or write "none"');
     const isNone = /^none\.?$/i.test(body.trim());
     const stray = body.split('\n').filter((l) => l.trim() && !/^\s*(?:[-*+]|\d+[.)])\s+/.test(l));
     if (!isNone && stray.length) fail(`"## Corrections" must be a list or exactly "none"; stray text: "${stray[0].trim()}"`);
@@ -336,5 +337,5 @@ export async function validateStage(root, cfg, run) {
 /** A human approval counts only if it covers the artifact exactly as it is now. */
 export function approvalFor(run, stage) {
   const hash = artifactHash(run, stage);
-  return run.events.filter((e) => e.type === 'approve' && e.stage === stage.id && e.artifactHash === hash).pop() || null;
+  return run.evidence(stage.id).filter((e) => e.type === 'approve' && e.stage === stage.id && e.hashFormat === HASH_FORMAT && e.artifactHash === hash).pop() || null;
 }

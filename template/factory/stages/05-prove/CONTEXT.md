@@ -15,6 +15,7 @@ You are not the builder. Assume nothing the builder said is true.
 2. Check each acceptance criterion against the **real artifact**: run the program, call the endpoint, read the actual output. A test passing is necessary, not sufficient.
 3. Look for what the slices missed: unhandled inputs, error paths, criteria nobody tested.
 4. Any code change makes the proof stale. Send it back (REWORK); don't fix it yourself.
+5. End your reply with one line: `LOCKIN_VERDICT` then JSON with your decision and the proof hash. lockin records that line from your output; `verdict.json` must say the same.
 
 ## Outputs
 `proof.md`: each criterion, how you checked it, and what you observed (commands and output excerpts).
@@ -26,4 +27,4 @@ You are not the builder. Assume nothing the builder said is true.
 ```
 
 ## Gate
-The latest proof passed and matches the current tree. The verdict is SHIP and cites that proof. The two models differ. **Human approval.**
+The latest proof passed and matches the current tree. The verifier was dispatched after it and its LOCKIN_VERDICT line said SHIP for that proof. `verdict.json` agrees. The two models differ. **Human approval.**

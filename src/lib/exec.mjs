@@ -48,17 +48,16 @@ export function unwrapNpmShim(shimPath) {
   } catch {
     return null;
   }
-  const vars = {};
-  for (const m of text.matchAll(/SET\s+"?([A-Z_]+)=%~?dp0%?\\([^"\r\n%]+\.[cm]?js)"?/gi)) vars[m[1].toUpperCase()] = m[2];
-  const last = text.split(/\r?\n/).filter((l) => l.includes('%*')).pop();
-  if (!last) return null;
-  let rel = null;
-  const direct = last.match(/"%~?dp0%?\\([^"%]+\.[cm]?js)"/i);
-  if (direct) rel = direct[1];
-  else {
-    for (const m of last.matchAll(/"%([A-Z_]+)%"/gi)) if (vars[m[1].toUpperCase()]) rel = vars[m[1].toUpperCase()];
-  }
-  if (!rel) return null;
+  // Only the exact form npm's cmd-shim writes: the interpreter is node, and the script is followed by
+  // nothing but %*. Any other wrapper (fixed flags, another interpreter) keeps the restricted cmd.exe path.
+  const lines = text.split(/\r?\n/);
+  const interp = lines.some((l) => /^\s*SET\s+"_prog=(node|%dp0%\\node\.exe)"\s*$/i.test(l));
+  if (!interp) return null;
+  const runs = lines.filter((l) => l.includes('%*'));
+  if (runs.length !== 1) return null;
+  const m = runs[0].match(/(?:^|&)\s*"%_prog%"\s+"%dp0%\\([^"%]+\.[cm]?js)"\s+%\*\s*$/i);
+  if (!m) return null;
+  const rel = m[1];
   const script = path.join(path.dirname(shimPath), ...rel.split('\\'));
   return fs.existsSync(script) ? script : null;
 }

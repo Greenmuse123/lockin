@@ -11,11 +11,12 @@ Run it on a different model from the builder: `node factory/lockin.mjs dispatch 
 2. For every acceptance criterion, check the **real thing**: run the CLI, hit the endpoint, open the page, read the actual output. A passing test is necessary, not sufficient.
 3. Hunt for what nobody tested: error paths, empty and huge inputs, criteria with no slice.
 4. If anything is wrong, the verdict is REWORK with specifics. Don't patch it yourself; any edit makes the proof stale.
-5. Write `proof.md` (criterion → how checked → what you saw) and `verdict.json`: `{"verdict":"SHIP|REWORK","proof":"<hash>","builder_model":"...","verifier_model":"...","notes":"..."}`.
-6. Gate. When it passes, the human reviews and approves.
+5. End your output with one line: `LOCKIN_VERDICT {"verdict":"SHIP","proof":"<hash>"}` (or REWORK). lockin records it from the dispatch transcript, and the gate refuses a `verdict.json` that disagrees.
+6. Write `proof.md` (criterion → how checked → what you saw) and `verdict.json`: `{"verdict":"SHIP|REWORK","proof":"<hash>","builder_model":"...","verifier_model":"...","notes":"..."}`.
+7. Gate. When it passes, the human reviews and approves.
 
 ## 06-ship
-Commit with hooks on, or open the PR with the proof summary. Write `ship.md` with the SHA or URL. Gate.
+Commit everything that was proven (git-ignored build output the proof covered included, or exclude it with `fingerprintExclude` before proving). Write `ship.md` with the commit SHA; the gate checks that commit holds exactly the proven tree. A PR URL alone passes but is recorded as unverified. Gate.
 
 ## 07-retro: make the factory stricter
 List every correction from the run: pushback, REWORK, failed gates, your own repeated slips. For each one:

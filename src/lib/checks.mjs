@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseFrontMatter, readText, writeText } from './core.mjs';
 import { readLedger, verifyChain } from './ledger.mjs';
-import { factoryPath, listRuns, runsDir } from './factory.mjs';
+import { factoryPath, listRuns, openRun, runsDir } from './factory.mjs';
 
 export const STUB_MARKER = 'LOCKIN_STUB';
 
@@ -57,6 +57,26 @@ export function builtinChecks(cfg) {
           if (!res.ok) broken.push(`${id} (event ${res.index + 1})`);
         }
         return { ok: broken.length === 0, message: broken.length ? `chain broken: ${broken.join(', ')}` : 'all ledgers verify' };
+      },
+    },
+    {
+      id: 'artifacts-intact',
+      why: 'An artifact edited after its gate passed (an approved grill, a spec) must not slip through a commit or CI.',
+      builtin: true,
+      run(root) {
+        const drifted = [];
+        for (const id of listRuns(root)) {
+          try {
+            const run = openRun(root, id);
+            if (run.drift.length) drifted.push(`${id}: ${run.drift.join(', ')}`);
+          } catch {
+            /* a broken chain is reported by ledgers-intact */
+          }
+        }
+        return {
+          ok: drifted.length === 0,
+          message: drifted.length ? `changed after their gate passed (restore, or lockin rewind): ${drifted.join('; ')}` : 'every passed artifact matches its gate',
+        };
       },
     },
   ];

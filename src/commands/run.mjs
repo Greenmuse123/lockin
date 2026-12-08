@@ -1,7 +1,7 @@
 // Run lifecycle: new, status, gate, approve, verify, prove.
 import path from 'node:path';
 import { LockinError, findRoot, requireRoot } from '../lib/core.mjs';
-import { STAGES, assertNoDrift, createRun, listRuns, loadConfig, openRun, stageById } from '../lib/factory.mjs';
+import { HASH_FORMAT, STAGES, assertNoDrift, createRun, listRuns, loadConfig, openRun, stageById } from '../lib/factory.mjs';
 import { readLedger } from '../lib/ledger.mjs';
 import {
   approvalFor, artifactHash, lockedSlices, orderSlices, runSliceVerify, validateStage,
@@ -102,7 +102,7 @@ export async function status({ flags, io }) {
       : `lockin: run ${run.id} is done. Start the next: ${CLI} new "<title>"`);
     return 0;
   }
-  const proof = run.events.filter((e) => e.type === 'proof').pop();
+  const proof = run.evidence('05-prove').filter((e) => e.type === 'proof').pop();
   if (flags.json) {
     io.out(JSON.stringify({ run: run.id, title: run.meta.title, stage: run.stageId, next: NEXT[run.stageId] || null, proof: proof ? proof.hash : null, ...summarize(run.events) }, null, 2));
     return 0;
@@ -118,7 +118,7 @@ export async function status({ flags, io }) {
     const locked = lockedSlices(run);
     if (!locked.error) {
       for (const s of orderSlices(locked.slices)) {
-        const ev = run.events.filter((e) => e.type === 'verify' && e.slice === s.id);
+        const ev = run.evidence('04-build').filter((e) => e.type === 'verify' && e.slice === s.id && e.slicesHash === locked.hash);
         const mark = ev.some((e) => e.ok) ? (ev.findIndex((e) => !e.ok) > -1 && ev.findIndex((e) => !e.ok) < ev.findIndex((e) => e.ok) ? 'RED->GREEN' : 'GREEN (no RED first)') : ev.length ? 'RED' : 'todo';
         io.out(`  slice ${s.id.padEnd(28)} ${mark}`);
       }
@@ -148,7 +148,11 @@ export async function gate({ flags, io }) {
     io.out(`  a human runs, in their own terminal: ${CLI} approve`);
     return 3;
   }
-  run.log({ type: 'gate_pass', stage: stage.id, artifactHash: artifactHash(run, stage), ...(result.info.slicesHash ? { slicesHash: result.info.slicesHash } : {}) });
+  const extra = {};
+  if (result.info.slicesHash) extra.slicesHash = result.info.slicesHash;
+  if (result.info.shipped) Object.assign(extra, { shipped: result.info.shipped, shipVerified: result.info.shipVerified });
+  run.log({ type: 'gate_pass', stage: stage.id, artifactHash: artifactHash(run, stage), hashFormat: HASH_FORMAT, ...extra });
+  if (result.info.shipped) io.out(`shipped: ${result.info.shipped} (${result.info.shipVerified ? 'commit verified against the proof' : 'pull request URL, NOT verified offline'})`);
   const next = STAGES[STAGES.indexOf(stage) + 1];
   io.out(`gate ${stage.id}: PASS`);
   io.out(next ? `now at ${next.id}. next: ${NEXT[next.id]}` : `run ${run.id} complete.`);
@@ -174,7 +178,7 @@ export async function approve({ flags, io }) {
       'run it yourself in a terminal (scripted pipelines may set LOCKIN_APPROVE_NONINTERACTIVE=1; it is logged)');
   }
   const by = flags.by || io.env.LOCKIN_APPROVER || io.env.USER || io.env.USERNAME || 'unknown';
-  run.log({ type: 'approve', stage: stage.id, artifactHash: artifactHash(run, stage), by, mode });
+  run.log({ type: 'approve', stage: stage.id, artifactHash: artifactHash(run, stage), hashFormat: HASH_FORMAT, by, mode });
   io.out(`approved ${stage.id} by ${by} (${mode}). Now: ${CLI} gate`);
   return 0;
 }
@@ -226,7 +230,7 @@ export async function prove({ flags, io }) {
   const fp = treeFingerprint(root, cfg.fingerprintExclude);
   const rec = run.log({ type: 'proof', ok, fingerprint: fp.hash, files: fp.files, slices: summary });
   io.out(`proof ${rec.hash} ${ok ? 'PASSED' : 'FAILED'} over ${fp.files} files`);
-  if (ok) io.out(`verifier: inspect the real behavior, write 05-prove/proof.md, and put "proof": "${rec.hash}" in 05-prove/verdict.json`);
+  if (ok) io.out(`next: ${CLI} dispatch verifier. The verifier inspects the real behavior, prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "${rec.hash}"`);
   return ok ? 0 : 1;
 }
 

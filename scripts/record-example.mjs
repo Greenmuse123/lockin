@@ -41,7 +41,13 @@ sh('node factory/lockin.mjs hooks install --git', L('hooks', 'install', '--git')
 note('This recording runs offline, so the two "models" are clearly labeled stub scripts (demo/builder.mjs, demo/verifier.mjs) wired in through the normal adapter config. In a real repo these are `claude -p`, `codex exec -`, or any CLI that reads a prompt on stdin.');
 const stub = (who) => `let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write('[${who} stub] received '+d.length+' bytes of scoped context\\n'));\n`;
 file('demo/builder.mjs', stub('builder'));
-file('demo/verifier.mjs', stub('verifier'));
+// The verifier stub does what a real verifier must: print one LOCKIN_VERDICT line for the proof it was given.
+file('demo/verifier.mjs', `let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{
+  const m = d.match(/The latest proof hash is ([0-9a-f]{64})/);
+  process.stdout.write('[verifier stub] received '+d.length+' bytes of scoped context\\n');
+  if (m) process.stdout.write('LOCKIN_VERDICT '+JSON.stringify({ verdict: 'SHIP', proof: m[1] })+'\\n');
+});
+`);
 const cfgPath = path.join(repo, 'factory/config.json');
 const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
 cfg.adapters = {

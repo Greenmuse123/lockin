@@ -37,9 +37,9 @@ export function git(cwd, ...args) {
 }
 
 /** A fresh git repo with the factory installed. */
-export async function repo({ adapters } = {}) {
+export async function repo({ adapters, objectFormat } = {}) {
   const dir = tmpDir();
-  git(dir, 'init', '-q');
+  git(dir, 'init', '-q', ...(objectFormat ? [`--object-format=${objectFormat}`] : []));
   git(dir, 'config', 'user.email', 'test@example.com');
   git(dir, 'config', 'user.name', 'lockin test');
   git(dir, 'config', 'commit.gpgsign', 'false');
@@ -51,6 +51,8 @@ export async function repo({ adapters } = {}) {
   cfg.adapters = {
     alpha: { cmd: 'node', args: ['fake-model.mjs', 'alpha'], model: 'acme/alpha' },
     beta: { cmd: 'node', args: ['fake-model.mjs', 'beta'], model: 'acme/beta' },
+    strict: { cmd: 'node', args: ['fake-model.mjs', 'strict', 'REWORK'], model: 'acme/strict' },
+    mute: { cmd: 'node', args: ['fake-model.mjs', 'mute', 'SILENT'], model: 'acme/mute' },
   };
   cfg.roles = { griller: 'alpha', planner: 'alpha', builder: 'alpha', verifier: 'beta' };
   write(dir, 'factory/config.json', JSON.stringify(cfg, null, 2));
@@ -73,9 +75,12 @@ export function runDir(dir) {
   return path.join('factory', 'runs', id);
 }
 
+// A stub "model": echoes part of its prompt; as a verifier it decides argv[3] (default SHIP) for the proof it was given.
 export const FAKE_MODEL = `let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{
   if (d.includes('LOCKIN_SMOKE_OK')) { process.stdout.write('LOCKIN_SMOKE_OK\\n'); return; }
-  process.stdout.write('model=' + process.argv[2] + ' bytes=' + d.length + ' env=' + (process.env.LOCKIN_APPROVE_NONINTERACTIVE || 'none') + '\\n' + d.slice(0, 400));
+  process.stdout.write('model=' + process.argv[2] + ' bytes=' + d.length + ' env=' + (process.env.LOCKIN_APPROVE_NONINTERACTIVE || 'none') + '\\n' + d.slice(0, 400) + '\\n');
+  const m = d.match(/The latest proof hash is ([0-9a-f]{64})/);
+  if (m && process.argv[3] !== 'SILENT') process.stdout.write('LOCKIN_VERDICT ' + JSON.stringify({ verdict: process.argv[3] || 'SHIP', proof: m[1] }) + '\\n');
 });`;
 
 export const APPROVE_ENV = { LOCKIN_APPROVE_NONINTERACTIVE: '1', LOCKIN_APPROVER: 'tester' };

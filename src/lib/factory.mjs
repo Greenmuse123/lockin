@@ -42,6 +42,7 @@ export function factoryPath(root, ...parts) {
 export function loadConfig(root) {
   const raw = readJson(factoryPath(root, 'config.json'));
   if (!raw) throw new LockinError('factory/config.json missing', 'E_CONFIG', 'run `lockin init`');
+  validateRawConfig(raw);
   const cfg = {
     ...DEFAULT_CONFIG,
     ...raw,
@@ -51,6 +52,20 @@ export function loadConfig(root) {
   };
   validateConfig(cfg);
   return cfg;
+}
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** Shape checks on the file as written, before defaults could hide a typo. */
+export function validateRawConfig(raw) {
+  const problems = [];
+  if (!isObj(raw)) problems.push('the file must be a JSON object');
+  else {
+    for (const k of ['roles', 'adapters', 'budgets']) if (k in raw && !isObj(raw[k])) problems.push(`${k} must be an object`);
+    if (isObj(raw.roles)) for (const [r, v] of Object.entries(raw.roles)) if (typeof v !== 'string') problems.push(`roles.${r} must be an adapter name (a string)`);
+    if ('fingerprintExclude' in raw && !Array.isArray(raw.fingerprintExclude)) problems.push('fingerprintExclude must be a list');
+  }
+  if (problems.length) throw new LockinError(`invalid factory/config.json:\n  - ${problems.join('\n  - ')}`, 'E_CONFIG');
 }
 
 const posInt = (v, max) => Number.isInteger(v) && v > 0 && v <= max;
@@ -153,7 +168,7 @@ export function openRun(root, requested) {
   const drift = [];
   for (const [id, ev] of passed) {
     const s = stageById(id);
-    if (s.artifacts.length && ev.artifactHash && bundleHash(dir, s) !== ev.artifactHash) drift.push(id);
+    if (s.artifacts.length && ev.artifactHash && !recordedHashMatches(dir, s, ev)) drift.push(id);
   }
   return {
     id,
@@ -165,12 +180,33 @@ export function openRun(root, requested) {
     stage: stage || null,
     stageId: stage ? stage.id : DONE,
     stageDir: stage ? path.join(dir, stage.id) : null,
+    /** Events that still count as evidence for a stage: those after the latest rewind that reopened it. */
+    evidence(stageId) {
+      let from = 0;
+      this.events.forEach((e, i) => { if (e.type === 'rewind' && e.to <= stageId) from = i + 1; });
+      return this.events.slice(from);
+    },
     log(event) {
       const rec = appendEvent(ledgerFile, { run: id, ...event });
       this.events.push(rec);
       return rec;
     },
   };
+}
+
+/** Current format of recorded artifact hashes (gate_pass and approve events). */
+export const HASH_FORMAT = 2;
+
+/**
+ * Does a recorded artifactHash still describe the files? Format 2 hashes the whole bundle. Records
+ * without a format came from pre-release builds that hashed a single file; they are checked that way,
+ * and a multi-file stage (05) recorded like that never covered proof.md, so it counts as changed.
+ */
+export function recordedHashMatches(runDir, stage, ev) {
+  if (ev.hashFormat === HASH_FORMAT) return bundleHash(runDir, stage) === ev.artifactHash;
+  if (stage.artifacts.length !== 1) return false;
+  const p = path.join(runDir, stage.id, stage.artifacts[0]);
+  return fs.existsSync(p) && sha256(fs.readFileSync(p)) === ev.artifactHash;
 }
 
 /** One hash over every artifact a stage owns (missing files count as "-"). */

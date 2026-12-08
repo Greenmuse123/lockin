@@ -39,7 +39,9 @@ export async function dispatch({ args, flags, io }) {
   }
 
   const ctx = buildContext(root, cfg, run, run.stageId, flags.slice);
-  const prompt = `${PREAMBLE[role] || `You are the ${role}.`}\n\n${ctx.text}`;
+  const proof = role === 'verifier' ? run.evidence('05-prove').filter((e) => e.type === 'proof').pop() : null;
+  if (role === 'verifier' && !proof) throw new LockinError('nothing to verify yet: run prove first', 'E_STAGE', 'node factory/lockin.mjs prove');
+  const prompt = `${PREAMBLE[role] || `You are the ${role}.`}${proof ? verdictInstructions(proof.hash) : ''}\n\n${ctx.text}`;
   const argv = [adapter.cmd, ...adapter.args];
   if (flags['dry-run']) {
     io.out(`would run: ${argv.join(' ')}  (prompt on stdin: ${Buffer.byteLength(prompt)} bytes, ~${Math.ceil(prompt.length / 4)} tokens)`);
@@ -51,13 +53,37 @@ export async function dispatch({ args, flags, io }) {
   const n = run.events.filter((e) => e.type === 'dispatch').length + 1;
   const logFile = path.join(run.dir, run.stageId, `dispatch-${String(n).padStart(2, '0')}-${role}.log`);
   fs.writeFileSync(logFile, r.fullStdout);
+  const decided = proof ? parseVerdict(r.fullStdout) : null;
+  if (proof) io.err(decided ? `[lockin] verifier verdict: ${decided.verdict} for proof ${decided.proof.slice(0, 12)}` : '[lockin] the verifier printed no LOCKIN_VERDICT line; the 05 gate will refuse its verdict');
   run.log({
     type: 'dispatch', role, adapter: adapterName, model: adapter.model, slice: flags.slice || null,
+    ...(proof ? { proofAtDispatch: proof.hash, decision: decided ? decided.verdict : null, decisionProof: decided ? decided.proof : null, transcriptHash: sha256(r.fullStdout) } : {}),
     code: r.code, timedOut: r.timedOut, promptHash: sha256(prompt), promptBytes: Buffer.byteLength(prompt),
     transcript: path.basename(logFile),
   });
   if (r.code !== 0) io.err(`[lockin] ${adapter.cmd} exited ${r.code}${r.timedOut ? ' (timed out)' : ''}`);
   return r.code === 0 ? 0 : 1;
+}
+
+/** What the verifier must print, so its decision is bound to the proof it judged. */
+export function verdictInstructions(proofHash) {
+  // The example is deliberately not a valid line (placeholder, indented), so an adapter that echoes its
+  // prompt cannot produce a verdict by accident.
+  return `\n\nThe latest proof hash is ${proofHash}. When you are done, print one line that starts with LOCKIN_VERDICT, a space, and JSON naming your decision and that hash:\n    LOCKIN_VERDICT {"verdict": "SHIP or REWORK", "proof": "<the proof hash>"}\nThen write 05-prove/proof.md and 05-prove/verdict.json saying the same.`;
+}
+
+/** The last valid LOCKIN_VERDICT line in the verifier's output, or null. */
+export function parseVerdict(text) {
+  let found = null;
+  for (const m of String(text).matchAll(/^LOCKIN_VERDICT (\{.*\})\s*$/gm)) {
+    try {
+      const v = JSON.parse(m[1]);
+      if ((v.verdict === 'SHIP' || v.verdict === 'REWORK') && typeof v.proof === 'string') found = { verdict: v.verdict, proof: v.proof };
+    } catch {
+      /* not a verdict line */
+    }
+  }
+  return found;
 }
 
 /** Forward the environment (harness auth needs it) minus lockin's approval escape hatches. */

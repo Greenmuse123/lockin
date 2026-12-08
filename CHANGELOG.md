@@ -11,6 +11,9 @@ First public release.
 - Guard hook for Claude Code; git pre-commit hook; Claude Code plugin; 5 Agent Skills.
 - Non-destructive `init` with rollback, `--upgrade`, and `--ci` (a workflow that runs every check).
 - Drift detection: a passed stage's artifacts are hashed; edits block until restored or `rewind <stage>`.
-- The 05 gate requires a real verifier dispatch after the latest proof (`requireDispatchedVerifier`).
-- The 06 gate verifies the named commit exists and holds the proven tree.
+- The 05 gate requires a verifier dispatch after the latest proof whose `LOCKIN_VERDICT` output line matches `verdict.json` (`requireDispatchedVerifier`).
+- Evidence is scoped by `rewind`: old proofs, dispatches, RED/GREEN records, and approvals stop counting.
+- The `artifacts-intact` built-in check, and `context`, refuse drifted artifacts.
+- The 06 gate verifies the named commit (SHA-1 or SHA-256) holds exactly the proven manifest; PR-only ships are recorded as unverified.
+- Fingerprints cover executable bits, symlink targets, and submodule commits; unreadable folders fail the proof.
 - Claude Code hooks in exec form with `onFailure: block`; the guard covers PowerShell.
