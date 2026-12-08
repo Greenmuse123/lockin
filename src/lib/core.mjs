@@ -533,7 +533,7 @@ export function tagParts(tag) {
 
 /** An inline HTML open or close tag, attribute values quoted or not. */
 /** An autolink (CommonMark): a URI, or an email address, in angle brackets. */
-export const AUTOLINK = /<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/;
+export const AUTOLINK = /<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20\x7f<>]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/;
 const AUTOLINK_AT = new RegExp(AUTOLINK.source, 'y');
 const TAG_AT = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/y;
 
@@ -698,6 +698,7 @@ export function layoutProblems(markdown) {
   const out = [];
   const bad = (i, message) => out.push({ line: i, message });
   const raw = splitLines(markdown);
+  raw.forEach((l, i) => { if (l.includes('\u0000')) bad(i, 'a NUL character is not supported in a governed document; delete it'); });
   if (frontMatterEnd(raw, { loose: true }) !== frontMatterEnd(raw)) bad(0, 'an opening "---" block must hold only plain "key: value" metadata; start the document with a heading or text instead');
   const MARK = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
   const HEAD = /^#{1,6}(?:[ \t]|$)/;

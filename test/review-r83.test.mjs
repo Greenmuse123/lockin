@@ -18,15 +18,15 @@ const retroGate = async (corrections) => {
 };
 const CRIT = SPEC.match(/## Acceptance criteria\n[\s\S]*?(?=\n## |$)/)[0];
 const crit = (line) => specGate(SPEC.replace(CRIT, `## Acceptance criteria\n${line}`));
-const MIX = /inline HTML is not supported in a governed document|a link and inline HTML on one line are not supported|HTML a reader does not see/;
+const MIX = /inline HTML is not supported in a governed document|a link and inline HTML on one line are not supported|HTML a reader does not see|a link in a governed document is plain/;
 
 test('R83-1: a malformed link beside inline HTML is refused', async () => {
   for (const line of ['- [ ] []((. "<span hidden>")Export</span>', '- [ ] [](. ("<span hidden>(")Export</span>']) {
     const g = await crit(line);
     assert.equal(g.code, 1, g.err);
-    assert.match(g.err, /inline HTML is not supported in a governed document|a link and inline HTML on one line are not supported|HTML a reader does not see/);
+    assert.match(g.err, /inline HTML is not supported in a governed document|a link and inline HTML on one line are not supported|HTML a reader does not see|a link in a governed document is plain/);
   }
-  const ok = await crit('- [ ] Export works, see [guide](/u "Guide")'); // R84: an angle destination counts as HTML beside a link
+  const ok = await crit('- [ ] Export works, see [guide](/u)'); // R84: an angle destination counts as HTML beside a link
   assert.equal(ok.code, 0, ok.err);
 });
 

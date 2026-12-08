@@ -67,7 +67,8 @@ test('R74-5: a quote opened outside the list item starts fresh', async () => {
 
 test('R74-6: a reference in a link title is not read, and the CHANGELOG says so', async () => {
   const g = await specGate(SPEC.replace('No greeting exists.', 'No greeting; see [guide](/url "A &amp; B").'));
-  assert.equal(g.code, 0, g.err);
+  assert.equal(g.code, 1, g.err); // R86: a governed link has no title
+  assert.match(g.err, /a link in a governed document is plain/);
   const cl = fs.readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
   assert.match(cl, /link destinations and titles, which it does not read/);
   assert.doesNotMatch(cl, /wherever it would be decoded outside tags and code spans/);

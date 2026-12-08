@@ -225,6 +225,8 @@ function onlyOnce(md, file, names, fail) {
       fail(`${file}:${i + 1}: a code span that does not close on its line is not supported; close each backtick run on its line`);
     } else if (/<[?!]/.test(scan.plain) || scan.tags.some(hiddenTag)) {
       fail(`${file}:${i + 1}: HTML a reader does not see (a template, script, style, processing instruction or declaration, or a hidden, popover or styled tag) is not supported; write plain Markdown`);
+    } else if (/\]\((?![^\s()<>"'[\]\\]*\))/.test(l) || /\[[^\]\n]*\[[^\]\n]*\]\(/.test(l)) {
+      fail(`${file}:${i + 1}: a link in a governed document is plain: [text](address), with no title, no nested brackets, and no space, quote, bracket or parenthesis in the address`);
     } else if (scan.tags.length) {
       fail(`${file}:${i + 1}: inline HTML is not supported in a governed document; write plain Markdown (show a tag in a code span)`);
     } else if ((/\]\(/.test(l) || AUTOLINK.test(l)) && /<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)/.test(l)) { // raw: link syntax decides what is HTML
@@ -466,8 +468,12 @@ const VALIDATORS = {
     }
     let prose = 0;
     for (const item of items) {
-      const check = item.match(/\bcheck:\s*([a-z0-9][a-z0-9-]*)\s*\.?\s*$/i);
-      const proseHit = visibleText(item).match(/\bprose:\s*(\S[\s\S]*)$/i); // in the text a reader sees (never a link title)
+      if ((item.match(new RegExp(AUTOLINK.source, 'g')) || []).some((a) => /(?:prose|check):/i.test(a))) {
+        fail(`correction "${item}" has a marker inside a link address; write "check: <id>" or "prose: <why>" outside the link`);
+        continue;
+      }
+      const check = item.match(/(?:^|[ \t])check:\s*([a-z0-9][a-z0-9-]*)\s*\.?\s*$/i);
+      const proseHit = visibleText(item).match(/(?:^|[ \t])prose:\s*(\S[\s\S]*)$/i); // in the text a reader sees (never a link title)
       const proseM = proseHit && /[\p{L}\p{N}]/u.test(proseHit[1]) ? proseHit : null; // already visible text: not parsed again
       if (check) {
         const c = known.get(check[1]);

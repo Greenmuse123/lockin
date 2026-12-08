@@ -73,9 +73,10 @@ test('R69-4: indented code in a container is never a decision or a correction', 
 test('R69-5: "](" inside a tag or a code span opens no link', async () => {
   const g = await specGate(SPEC.replace(CRIT, '- [ ] <span title="](">works</span>'));
   assert.equal(g.code, 1, g.err); // R83: a link and inline HTML on one line are refused
-  assert.match(g.err, /inline HTML is not supported in a governed document|a link and inline HTML on one line are not supported|HTML a reader does not see/);
+  assert.match(g.err, /inline HTML is not supported in a governed document|a link and inline HTML on one line are not supported|HTML a reader does not see|a link in a governed document is plain/);
   const c = await specGate(SPEC.replace(CRIT, '- [ ] greet never prints `](` as text'));
-  assert.equal(c.code, 0, c.err);
+  assert.equal(c.code, 1, c.err); // R86: link syntax is read on the raw line, code spans included (fail closed)
+  assert.match(c.err, /a link in a governed document is plain/);
   assert.equal(hasOpenLink('see [y]('), true);
   assert.equal(hasOpenLink('`[y](`'), false);
 });

@@ -26,3 +26,5 @@ inputs:
 
 ## Gate
 All four sections are present and non-empty. At least one `- [ ]` criterion. No placeholders.
+
+- Plain Markdown only: flat lists after a blank line or a heading, text on each marker line, and plain `[text](address)` links. No block quotes, indented code, inline HTML, images, link titles or nested links. Show an example in a fence at the left margin, a tag in a code span. The gate names any line it refuses.

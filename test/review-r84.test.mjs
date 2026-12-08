@@ -18,21 +18,21 @@ const retroGate = async (corrections) => {
 };
 const CRIT = SPEC.match(/## Acceptance criteria\n[\s\S]*?(?=\n## |$)/)[0];
 const crit = (line) => specGate(SPEC.replace(CRIT, `## Acceptance criteria\n${line}`));
-const MIX = /inline HTML is not supported in a governed document|a link and inline HTML on one line are not supported|HTML a reader does not see/;
+const MIX = /inline HTML is not supported in a governed document|a link and inline HTML on one line are not supported|HTML a reader does not see|a link in a governed document is plain/;
 const HIDDEN = /HTML a reader does not see/;
 
 test('R84-1: an angle-bracket destination beside a link is never exempt', async () => {
   const g = await crit('- [ ] [[...](.)](<span hidden>)Export');
   assert.equal(g.code, 1, g.err);
   assert.match(g.err, MIX);
-  const ok = await crit('- [ ] Export works, see [guide](/u "Guide")');
+  const ok = await crit('- [ ] Export works, see [guide](/u)');
   assert.equal(ok.code, 0, ok.err);
 });
 
 test('R84-2: an image is found even when backticks sit in link titles', async () => {
   const g = await crit('- [ ] [](. "`")![Export](blank.png "`")');
   assert.equal(g.code, 1, g.err);
-  assert.match(g.err, /an image is not supported in a governed document/);
+  assert.match(g.err, /an image is not supported in a governed document|a link in a governed document is plain/);
 });
 
 test('R84-3: textarea, xmp and plaintext are refused (they swallow the sections after them)', async () => {

@@ -24,4 +24,6 @@ A correction that lives only in a prompt gets forgotten. A correction encoded as
 Write `none` if the run had no corrections.
 
 ## Gate
-Every item ends in `check: <id>` (the check exists and passes self-test) or `prose: <why>`. Prose-only lessons are capped per run (`maxProseLessonsPerRun`).
+Every item ends in `check: <id>` (the check exists and passes self-test) or `prose: <why>`. Prose-only lessons are capped per run (`maxProseLessonsPerRun`). A marker starts the text or follows a space.
+
+- Plain Markdown only: flat lists after a blank line or a heading, text on each marker line, and plain `[text](address)` links. No block quotes, indented code, inline HTML, images, link titles or nested links. Show an example in a fence at the left margin, a tag in a code span. The gate names any line it refuses.

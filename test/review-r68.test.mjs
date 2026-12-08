@@ -41,7 +41,7 @@ test('R68-2: attribute values stay inside their tag; code-span contents stay lit
 test('R68-3: a link split across lines is refused', async () => {
   const g = await specGate(SPEC.replace('No greeting exists.', '[](\n/guide\n)'));
   assert.equal(g.code, 1);
-  assert.match(g.err, /a link that does not close on its line is not supported/);
+  assert.match(g.err, /a link that does not close on its line is not supported|a link in a governed document is plain/);
   assert.equal(hasOpenLink('[x](/a) and [y](/b)'), false);
   assert.equal(hasOpenLink('see [y]('), true);
 });

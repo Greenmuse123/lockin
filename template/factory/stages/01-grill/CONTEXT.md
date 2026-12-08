@@ -34,4 +34,5 @@ none
 - At least one item under `## Decisions`.
 - `## Open questions` is empty or says `none`.
 - No TBD/TODO/FIXME/`OPEN:` markers.
+- Plain Markdown only: flat lists after a blank line or a heading, text on each marker line, and plain `[text](address)` links. No block quotes, indented code, inline HTML, images, link titles or nested links. Show an example in a fence at the left margin, a tag in a code span. The gate names any line it refuses.
 - **Human approval:** the human runs `node factory/lockin.mjs approve` in their own terminal.
