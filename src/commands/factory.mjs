@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
+  FACTORY_DIR, LockinError, canonical, estimateTokens, findRoot, insideRoot, kernelPath, sha256, parseFrontMatter, readJson, readText, requireRoot, writeJson, writeText,
 } from '../lib/core.mjs';
 import { DEFAULT_CONFIG, LANES, assertNoDrift, factoryPath, loadConfig, normalizeModel, openRun, stageById, validateConfig } from '../lib/factory.mjs';
 import { appendEvent } from '../lib/ledger.mjs';
@@ -245,7 +245,29 @@ function underSkipped(dir, p) {
  * stage, even if it links elsewhere) or as resolved (an alias that leads into it).
  */
 function skippedInput(dir, declared, target) {
-  return underSkipped(dir, declared) || (target !== null && underSkipped(dir, target));
+  if (declared !== null && underSkipped(dir, declared)) return true;
+  if (target === null) return false;
+  if (underSkipped(dir, target)) return true;
+  // A file linked straight into the skipped folder: compare where it really is, not its alias's parents.
+  let real = null;
+  try { real = kernelPath(target); } catch { /* not comparable */ }
+  return real !== null && underSkipped(dir, real);
+}
+
+/**
+ * The declared path with its final name kept as written (a link there is still "declared under" its folder)
+ * and its parent resolved the way the kernel does: on POSIX a `..` after a link goes where the link leads.
+ * Null when the kernel cannot resolve the parent.
+ */
+function declaredPath(root, given) {
+  if (process.platform === 'win32') return path.resolve(root, given);
+  const trimmed = (path.isAbsolute(given) ? given : `${root}/${given}`).replace(/\/+$/, '');
+  const cut = trimmed.lastIndexOf('/');
+  const name = trimmed.slice(cut + 1);
+  if (name === '..' || name === '.') return kernelPath(trimmed);
+  let parent = null;
+  try { parent = kernelPath(trimmed.slice(0, cut) || '/'); } catch { /* not comparable */ }
+  return parent === null ? null : path.join(parent, name);
 }
 
 function collectInput(root, runDir, spec) {
@@ -294,7 +316,7 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
     const given = String(spec).replace(/\?$/, '').replace('{run}', runRel);
     let target = null;
     try { target = insideRoot(root, given); } catch { /* collectInput reports it */ }
-    if (skipped.some((id) => skippedInput(path.join(run.dir, id), path.resolve(root, given), target))) continue;
+    if (skipped.some((id) => skippedInput(path.join(run.dir, id), declaredPath(root, given), target))) continue;
     parts.push(...collectInput(root, run.dir, String(spec)));
   }
   if (sliceId) {

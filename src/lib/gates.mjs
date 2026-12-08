@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { listItems, placeholders, readJson, readText, section, sha256 } from './core.mjs';
+import { insideRoot, listItems, placeholders, readJson, readText, section, sha256 } from './core.mjs';
 import { builderDispatches, bundleHash, lastBuilderDispatch, normalizeModel, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -16,7 +16,9 @@ function noPlaceholders(text, file, fail) {
 }
 
 function artifactPath(run, stageId, name) {
-  return path.join(run.dir, stageId, name);
+  const p = path.join(run.dir, stageId, name);
+  // A stage artifact linked outside the repo is refused (its bytes could reach a builder prompt).
+  return run.root ? insideRoot(run.root, path.relative(run.root, p)) : p;
 }
 
 export function artifactHash(run, stage) {

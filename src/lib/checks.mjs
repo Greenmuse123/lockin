@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseFrontMatter, readText, sha256, writeText } from './core.mjs';
+import { FACTORY_DIR, insideRoot, parseFrontMatter, readText, sha256, writeText } from './core.mjs';
 import { readLedger, verifyChain } from './ledger.mjs';
 import { STAGES, factoryPath, ledgerStartProblem, listRuns, openRun, runsDir } from './factory.mjs';
 
@@ -79,7 +79,7 @@ export function builtinChecks(cfg) {
         for (const id of runs) {
           let events;
           try {
-            events = readLedger(path.join(runsDir(root), id, 'ledger.ndjson'));
+            events = readLedger(insideRoot(root, path.join(FACTORY_DIR, 'runs', id, 'ledger.ndjson'))); // never a ledger linked outside
           } catch (e) {
             broken.push(`${id} (${e.message})`);
             continue;

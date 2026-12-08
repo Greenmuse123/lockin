@@ -86,7 +86,7 @@ export function nativeReal(p, rel = p) {
  */
 export function kernelPath(p, rel = p) {
   // A trailing `/` or `/.` asks for a folder: the lookup fails on a file, so the result must be a folder.
-  const wantsDir = /[\\/]\.?$/.test(p);
+  const wantsDir = (process.platform === 'win32' ? /[\\/]\.?$/ : /\/\.?$/).test(p);
   const tail = [];
   let head = p;
   for (;;) {
@@ -122,8 +122,10 @@ export function sameOrUnder(ancestor, dir) {
  */
 export function insideRoot(root, rel) {
   // `..`, a `.` component or a trailing `/` changes what the POSIX kernel looks up: resolve those its way.
-  const parts = String(rel).split(/[\\/]/);
-  const posixDots = process.platform !== 'win32' && (parts.includes('..') || parts.slice(1).includes('.') || /[\\/]$/.test(String(rel)));
+  const win = process.platform === 'win32';
+  // On POSIX a backslash is an ordinary filename character; only `/` separates components.
+  const parts = String(rel).split(win ? /[\\/]/ : /\//);
+  const posixDots = !win && (parts.includes('..') || parts.slice(1).includes('.') || String(rel).endsWith('/'));
   const spelled = path.isAbsolute(rel) ? rel : `${root}/${rel}`;
   const abs = posixDots ? kernelPath(spelled, rel) : path.resolve(root, rel);
   const realRoot = nativeReal(root, rel);
@@ -131,6 +133,8 @@ export function insideRoot(root, rel) {
     // The kernel cannot resolve it (missing or non-folder before `..`): return the spelling as written, which
     // open() and exists() fail on too, so a required input is reported missing and an optional one omitted.
     if (escapesText(root, path.resolve(root, rel))) throw new LockinError(`path escapes the repo root: ${rel}`, 'E_PATH');
+    // Only a lookup the kernel really fails may be returned unchecked; anything readable is refused.
+    if (fs.existsSync(spelled)) throw new LockinError(`path could not be resolved inside the repo root: ${rel}`, 'E_PATH');
     return spelled;
   }
   if (escapesText(posixDots ? realRoot : root, abs)) throw new LockinError(`path escapes the repo root: ${rel}`, 'E_PATH');

@@ -149,7 +149,9 @@ export function createRun(root, title, { lane = 'full' } = {}) {
   const runs = listRuns(root);
   const next = runs.length ? parseInt(runs[runs.length - 1], 10) + 1 : 1;
   const id = `${String(next).padStart(3, '0')}-${slugify(title)}`;
-  const dir = path.join(runsDir(root), id);
+  // factory/runs linked to shared storage is refused before anything is written there.
+  const dir = insideRoot(root, path.join(FACTORY_DIR, 'runs', id));
+  insideRoot(root, path.join(FACTORY_DIR, 'runs', 'CURRENT'));
   for (const s of STAGES) fs.mkdirSync(path.join(dir, s.id), { recursive: true });
   writeJson(path.join(dir, 'run.json'), { id, title: title.trim(), created: new Date().toISOString(), ...(lane === 'full' ? {} : { lane }) });
   appendEvent(path.join(dir, 'ledger.ndjson'), { type: 'run_created', run: id, title: title.trim(), ...(lane === 'full' ? {} : { lane }) });
@@ -203,6 +205,7 @@ export function openRun(root, requested) {
   }
   return {
     id,
+    root,
     dir,
     meta,
     ledgerFile,

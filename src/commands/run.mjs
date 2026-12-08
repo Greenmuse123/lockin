@@ -67,7 +67,7 @@ function summarize(events) {
   return {
     gatePasses: count((e) => e.type === 'gate_pass'),
     gateFails: count((e) => e.type === 'gate_fail'),
-    red: count((e) => e.type === 'verify' && !e.ok),
+    red: count(isRed),
     green: count((e) => e.type === 'verify' && e.ok),
     proofs: count((e) => e.type === 'proof'),
     dispatches: count((e) => e.type === 'dispatch'),
