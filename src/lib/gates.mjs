@@ -198,7 +198,7 @@ export function stripCodeSpans(s) {
 }
 
 /** Inline HTML that shows a reader nothing, or not what is written: refused in governed documents. */
-const HIDDEN_ELEMENTS = new Set(['template', 'script', 'style', 'noscript', 'title', 'head', 'meta', 'link', 'base', 'iframe', 'object', 'embed', 'datalist', 'dialog', 'audio', 'video', 'canvas', 'noembed', 'noframes', 'frameset', 'frame', 'param', 'source', 'track', 'svg', 'math']);
+const HIDDEN_ELEMENTS = new Set(['template', 'script', 'style', 'noscript', 'title', 'head', 'meta', 'link', 'base', 'iframe', 'object', 'embed', 'datalist', 'dialog', 'audio', 'video', 'canvas', 'noembed', 'noframes', 'frameset', 'frame', 'param', 'source', 'track', 'svg', 'math', 'rp', 'details']);
 const hiddenTag = (t) => { const { name, attrs } = tagParts(t); return HIDDEN_ELEMENTS.has(name) || ['hidden', 'style', 'popover'].some((a) => attrs.includes(a)); };
 
 /** A governed section appears at most once: a second copy would be read by a person but not by the gate. */
@@ -442,8 +442,8 @@ const VALIDATORS = {
     onlyOnce(md, 'retro.md', ['Corrections'], fail);
     const body = section(md, 'Corrections', { evidence: true });
     if (body === null) return fail('retro.md needs a "## Corrections" section (each item ends in "check: <id>" or "prose: <why>", or write "none")');
-    if (!body.trim()) return fail('"## Corrections" is empty: list each correction, or write "none"');
-    const isNone = /^none\.?$/i.test(body.trim());
+    if (!/[^ \t\n]/.test(body)) return fail('"## Corrections" is empty: list each correction, or write "none"');
+    const isNone = /^none\.?$/i.test(body.replace(/^[ \t\n]+|[ \t\n]+$/g, ''));
     const lines = isNone ? [] : listLines(body);
     const stray = lines.filter((x) => x.item === null);
     if (stray.length) fail(`"## Corrections" must be a list or exactly "none"; stray text: "${stray[0].raw}"`);

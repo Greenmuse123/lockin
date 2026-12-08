@@ -72,7 +72,7 @@ Add `--gemini` to `init` to write a `GEMINI.md` import, and `--ci` to add `.gith
 
 | Stage | Artifact | The gate refuses to pass until |
 |---|---|---|
-| **01-grill** | `grill.md` | there's at least one decision, **zero open questions**, no TBD/TODO, and a **human has approved** this exact file (editing it afterward voids the approval) |
+| **01-grill** | `grill.md` | there's at least one decision, **zero open questions**, no TBD/TODO, and a **human has approved** this exact text (line endings normalized: CRLF reads as LF, so a Windows checkout keeps the approval; any other edit voids it) |
 | **02-spec** | `spec.md` | Problem, Goals, Non-goals, and Acceptance criteria exist, and every criterion is an unchecked `- [ ]` box (plain bullets and pre-ticked boxes are refused) |
 | **03-slice** | `slices.json` | every slice has acceptance items and **argv verify commands**, ids are unique, and `blocked_by` has no cycles. The gate prints every command and **locks the file**: change it afterward and `verify`/`prove` refuse to run |
 | **04-build** | your code | every slice has a recorded **RED before its first GREEN** (test-first is enforced, not suggested), and the gate re-runs every verify command itself |

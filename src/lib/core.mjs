@@ -535,6 +535,7 @@ const TAG_AT = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'
 function linkEnd(s, j) {
   const spaces = (x) => { while (s[x] === ' ' || s[x] === '\t') x++; return x; };
   j = spaces(j);
+  const dest = j;
   if (s[j] === '<') {
     j++;
     while (j < s.length && s[j] !== '>') {
@@ -552,8 +553,10 @@ function linkEnd(s, j) {
       j++;
     }
   }
+  const after = j;
   j = spaces(j);
   if (s[j] === '"' || s[j] === "'" || s[j] === '(') {
+    if (j === after && after > dest) return -1; // no space between destination and title: not a link
     const close = s[j] === '(' ? ')' : s[j];
     j++;
     while (j < s.length && s[j] !== close) j += s[j] === '\\' ? 2 : 1; // an escaped quote does not close the title
@@ -727,7 +730,7 @@ export function layoutProblems(markdown) {
       itemCol = itemContentColumn(x); prev = 'item'; continue;
     }
     if (ind >= 4 && prev !== 'para') { bad(i, 'indented code is not supported in a governed document; use a fence'); itemCol = -1; prev = 'code'; continue; }
-    if (ind > 0 && prev !== 'para') bad(i, 'text outside a list item starts at the left margin (indent only the lines of a list item)');
+    if (ind > 0 && prev !== 'para') bad(i, 'a new paragraph outside a list item starts at the left margin; continuation lines may be indented');
     itemCol = -1;
     prev = ind <= 3 && HEAD.test(x.replace(/^[ \t]+/, '')) ? 'heading' : 'para';
   }

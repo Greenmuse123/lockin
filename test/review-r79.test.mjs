@@ -21,7 +21,7 @@ const specGate = async (text) => {
 };
 const DECISIONS = GRILL.match(/## Decisions\n[\s\S]*?(?=\n## |$)/)[0];
 const msgs = (md) => layoutProblems(md).map((p) => p.message).join('\n');
-const MARGIN = /text outside a list item starts at the left margin/;
+const MARGIN = /a new paragraph outside a list item starts at the left margin/;
 
 test('R79-1: an indented line in an opening "---" block must be a "- item" line', async () => {
   const doc = '---\n ~~~markdown\n\n---\n## Decisions\n- Keep the format\n## Open questions\nnone\n## Notes\n ~~~\n';
