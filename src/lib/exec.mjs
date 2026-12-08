@@ -136,6 +136,25 @@ function bounded(buf) {
   return `${s.slice(0, KEEP)}\n…[${s.length - KEEP * 2} chars elided]…\n${s.slice(-KEEP)}`;
 }
 
+// Process groups of the runs in progress (POSIX). They are not in lockin's own group, so a Ctrl-C at the
+// terminal does not reach them: lockin forwards SIGINT/SIGTERM/SIGHUP to each, then exits as interrupted.
+const running = new Set();
+const EXIT_SIGNALS = { SIGINT: 2, SIGTERM: 15, SIGHUP: 1 };
+function forward(sig) {
+  for (const pid of running) {
+    try { process.kill(-pid, sig); } catch { /* already gone */ }
+  }
+  process.exit(128 + EXIT_SIGNALS[sig]);
+}
+function track(pid) {
+  if (!running.size) for (const sig of Object.keys(EXIT_SIGNALS)) process.on(sig, forward);
+  running.add(pid);
+}
+function untrack(pid) {
+  if (!running.delete(pid) || running.size) return;
+  for (const sig of Object.keys(EXIT_SIGNALS)) process.off(sig, forward);
+}
+
 /**
  * Run argv. Resolves { code, stdout, stderr, timedOut, fullStdout } with bounded stdout/stderr.
  * `tee` streams child output to the given writable streams as it arrives.
@@ -155,7 +174,13 @@ export function runArgv(argv, { cwd = process.cwd(), input = null, timeoutSec = 
       detached: posix,
     });
     let settled = false;
-    const resolve = (v) => { if (!settled) { settled = true; resolve0(v); } };
+    if (posix && child.pid) track(child.pid);
+    const resolve = (v) => {
+      if (settled) return;
+      settled = true;
+      if (posix && child.pid) untrack(child.pid);
+      resolve0(v);
+    };
     const out = [];
     const err = [];
     let timedOut = false;

@@ -23,7 +23,7 @@ This repo builds software through a seven-stage factory in `factory/`. Every sta
 | 06-ship | `ship.md` | commit SHA or PR URL, all checks pass |
 | 07-retro | `retro.md` | each correction maps to a passing check (or one justified prose lesson) |
 
-After each stage: `node factory/lockin.mjs gate`. If it fails, fix what it names and run it again.
+After each stage: `node factory/lockin.mjs gate`. If it fails, fix what it names and run it again. At 05-prove the orchestrator gates after `dispatch verifier` returns; a dispatched verifier stops at its verdict.
 
 ## Map
 - `factory/CONTEXT.md` routes tasks. `factory/stages/*/CONTEXT.md` are the stage contracts.

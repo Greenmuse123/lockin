@@ -407,16 +407,22 @@ function gitHooksDir(root) {
 }
 
 /**
- * The repository's top folder when it is not this factory's root, else null. git runs a hook from the top
- * of the working tree, so there `factory/lockin.mjs` names the top's factory, not this one.
+ * Null only when git confirms this factory's root is the top of its working tree; otherwise the top folder
+ * (or why it could not be confirmed). git runs a hook from the top, so there `factory/lockin.mjs` names the
+ * top's factory, not this one.
  */
 function otherGitTop(root) {
+  let top;
   try {
-    const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
-    const same = fs.realpathSync.native(path.resolve(top)) === fs.realpathSync.native(root);
-    return same ? null : path.resolve(top);
+    // Only git's line ending is removed: a folder name may end in a space.
+    top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\r?\n$/, '');
   } catch {
-    return null;
+    return 'a folder git could not report';
+  }
+  try {
+    return fs.realpathSync.native(path.resolve(top)) === fs.realpathSync.native(root) ? null : path.resolve(top);
+  } catch {
+    return `${top} (could not be confirmed)`;
   }
 }
 
@@ -800,8 +806,9 @@ function shellWords(cmd, powershell = false, depth = 0) {
     else if (c === '>' || c === '<') {
       // A redirection's target belongs to the command that redirects (`pwsh -Command x > out.txt`: the
       // outer shell opens out.txt), so it is marked and never taken into a nested script. `>&1` is no
-      // command separator. A stream number written against it (`2>`) is part of the operator, not a word.
-      if (has && /^\d+$/.test(w) && !/['"\s]/.test(cmd[i - 1] ?? ' ')) { w = ''; has = false; }
+      // command separator. A stream number written against it (`2>`, PowerShell's all-streams `*>`) is part
+      // of the operator, not a word.
+      if (has && (/^\d+$/.test(w) || (powershell && w === '*')) && !/['"\s]/.test(cmd[i - 1] ?? ' ')) { w = ''; has = false; }
       end();
       if (cmd[i + 1] === '&') i++;
       if (cmd[i + 1] === c) i++;
