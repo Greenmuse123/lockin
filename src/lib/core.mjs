@@ -19,6 +19,12 @@ export function readText(p) {
   return fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 }
 
+/** Read a Markdown file as written (no normalization: splitLines does that once). Null when missing. */
+export function readMarkdown(p) {
+  if (!fs.existsSync(p)) return null;
+  return fs.readFileSync(p, 'utf8');
+}
+
 export function readJson(p) {
   const text = readText(p);
   if (text === null) return null;
@@ -169,10 +175,10 @@ export function estimateTokens(text) {
 
 /** Parse a small YAML subset: `key: value`, `key: [a, b]`, and `key:` followed by `  - item` lines. */
 export function parseFrontMatter(text) {
-  const src = splitLines(text).join('\n');
+  const src = splitLines(text).join('\n'); // a leading byte-order mark is dropped there
   if (!src.startsWith('---\n')) return { data: {}, body: src };
   const end = src.indexOf('\n---', 4);
-  if (end === -1) return { data: {}, body: src };
+  if (end === -1) throw new LockinError('front matter has no closing "---"', 'E_FRONTMATTER');
   const block = src.slice(4, end);
   const body = src.slice(src.indexOf('\n', end + 1) + 1);
   const data = {};
@@ -217,8 +223,10 @@ function scalar(v) {
  */
 export function headings(markdown) {
   const lines = splitLines(markdown);
-  const fm = frontMatterEnd(lines);
+  const fm = frontMatterEnd(lines, { loose: true });
   for (let i = 0; i < fm; i++) lines[i] = '';
+  const delims = new Set(); // fence opener and closer lines
+  const code = new Set(); // lines inside a fence
   const out = [];
   let comment = false; // inside an HTML comment block, which ends on the line holding "-->"
   // list: the content columns of the (nested) list items the scan is in, outermost first. A non-blank
@@ -242,8 +250,8 @@ export function headings(markdown) {
         fence = null;
       } else {
         const close = line.slice(fence.base).match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-        if (close && close[1][0] === fence.mark[0] && close[1].length >= fence.mark.length) fence = null;
-        else lines[i] = ''; // an example is not evidence (the fence lines themselves stay)
+        if (close && close[1][0] === fence.mark[0] && close[1].length >= fence.mark.length) { fence = null; delims.add(i); }
+        else { lines[i] = ''; code.add(i); } // an example is not evidence (the fence lines themselves stay)
         continue;
       }
     }
@@ -283,6 +291,7 @@ export function headings(markdown) {
     const open = rest.match(/^ {0,3}(`{3,}|~{3,})([\s\S]*)$/);
     if (open && (open[1][0] === '~' || !open[2].includes('`'))) {
       fence = { mark: open[1], base };
+      delims.add(i);
       para = null;
       continue;
     }
@@ -297,23 +306,26 @@ export function headings(markdown) {
     else if (para && para.base === base) para.text.push(rest.trim());
     else para = { start: i, base, text: [rest.trim()] };
   }
-  return { lines, list: out };
+  return { lines, list: out, delims, code };
 }
 
 /** Line endings normalized (CRLF and a bare CR are each one line break), the same for every reader. */
 export function splitLines(markdown) {
-  return String(markdown).replace(/\r\n?/g, '\n').split('\n');
+  return String(markdown).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
 }
 
 /**
  * The number of lines a front-matter block takes at the top (0 if none): "---", then only "key: value",
- * indented or blank (spaces and tabs) lines, then an exact "---". A lone "---" at the top is a rule.
+ * indented, comment or blank (spaces and tabs) lines, then an exact "---". A lone "---" at the top is a
+ * rule. With loose, any block closed by an exact "---" counts (used to keep metadata out of evidence).
  */
-export function frontMatterEnd(lines) {
+export function frontMatterEnd(lines, { loose = false } = {}) {
   if (lines[0] !== '---') return 0;
   const close = lines.indexOf('---', 1);
-  const yaml = (l) => /^(?:[A-Za-z0-9_-]+:(?:[ \t].*)?|[ \t]+\S.*|[ \t]*)$/.test(l);
-  return close > 0 && lines.slice(1, close).every(yaml) ? close + 1 : 0;
+  if (close < 0) return 0;
+  if (loose) return close + 1; // evidence never comes from anything a renderer could take for metadata
+  const yaml = (l) => /^(?:[A-Za-z0-9_-]+:(?:[ \t].*)?|[ \t]+\S.*|[ \t]*#.*|[ \t]*)$/.test(l);
+  return lines.slice(1, close).every(yaml) ? close + 1 : 0;
 }
 
 /** Markup a reader does not see in a name: link brackets and targets, emphasis and code marks. */
@@ -325,6 +337,16 @@ const unmark = (s) => String(s).replace(/\]\([^)]*\)|\]\[[^\]]*\]/g, '').replace
  */
 export function plainName(name) {
   return unmark(name).replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * True when a heading names the section: its loose name is the section name, or it carries link, HTML or
+ * code markup (where the visible text cannot be read without a full parser) and mentions the name.
+ */
+export function namesSection(heading, name) {
+  const want = plainName(name);
+  const loose = plainName(heading);
+  return loose === want || (/[[\]()<>`\\]/.test(heading) && loose.includes(want));
 }
 
 /** A heading name read strictly, for finding a required section: only spaces and case are forgiven. */
@@ -353,7 +375,10 @@ export function nameLines(markdown, name) {
   const want = name.trim().toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ +/g, '\\s+');
   const re = new RegExp(`^[\\s>#*+_\\-=.)\\d]*${want}[\\s#:*_]*$`, 'i');
   const out = [];
-  splitLines(markdown).forEach((l, i) => { if (re.test(unmark(l))) out.push(i); });
+  splitLines(markdown).forEach((l, i) => {
+    const h = l.match(/^[\s>*+\-\d.)]*#{1,6}[ \t]+(.*)$/);
+    if (re.test(unmark(l)) || (h && namesSection(h[1], name))) out.push(i);
+  });
   return out;
 }
 
@@ -373,13 +398,17 @@ export function underlineLines(markdown) {
   return out;
 }
 
-export function section(markdown, name) {
-  const { lines, list } = headings(markdown);
+export function section(markdown, name, { evidence = false } = {}) {
+  const { lines, list, delims } = headings(markdown);
   const want = exactName(name);
   const k = list.findIndex((h) => h.level === 2 && exactName(h.name) === want);
   if (k < 0) return null;
+  const start = list[k].end + 1;
   const end = k + 1 < list.length ? list[k + 1].line : lines.length;
-  return lines.slice(list[k].end + 1, end).join('\n').trim();
+  // As evidence (a required item or prose), fence delimiter lines are left out too; blank lines at either end
+  // are dropped, but the first line keeps its indentation (four spaces make it code, not a list item).
+  const body = lines.slice(start, end).filter((_, j) => !evidence || !delims.has(start + j));
+  return body.join('\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd().replace(/^[ \t]+$/, '');
 }
 
 /**
@@ -387,8 +416,10 @@ export function section(markdown, name) {
  * a marker with nothing after it), or null for a line that is not a list item.
  */
 export function listLines(text) {
-  return String(text || '').split('\n').map((l) => l.trim()).filter(Boolean).map((raw) => {
-    const m = raw.match(/^(?:[-*+]|\d+[.)])(?:\s+([\s\S]*))?$/);
+  return String(text || '').split('\n').filter((l) => l.trim()).map((l) => {
+    const raw = l.trim();
+    // A marker indented four or more columns is not a list item (indented code, or a nested item).
+    const m = /^ {0,3}\S/.test(expandTabs(l)) ? raw.match(/^(?:[-*+]|\d+[.)])(?:\s+([\s\S]*))?$/) : null;
     return { raw, item: m ? (m[1] || '').trim() : null };
   });
 }
@@ -398,7 +429,7 @@ export function listItems(text) {
   if (!text) return [];
   return text
     .split('\n')
-    .map((l) => l.match(/^\s*(?:[-*+]|\d+[.)])\s+([\s\S]*)$/)) // every character, a pasted line separator too
+    .map((l) => expandTabs(l).match(/^ {0,3}(?:[-*+]|\d+[.)])\s+([\s\S]*)$/)) // every character, a pasted line separator too; four columns in is code
     .filter(Boolean)
     .map((m) => m[1].trim())
     .filter(Boolean);

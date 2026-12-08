@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { headings, insideRoot, listItems, listLines, nameLines, placeholders, plainName, readJson, readText, section, sha256, underlineLines } from './core.mjs';
+import { headings, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -177,12 +177,19 @@ export function shippedCommit(root, md) {
 
 /** A governed section appears at most once: a second copy would be read by a person but not by the gate. */
 function onlyOnce(md, file, names, fail) {
+  // An HTML comment is text a reader never sees; outside code it is refused rather than interpreted.
+  const { code, delims } = headings(md);
+  splitLines(md).forEach((l, i) => {
+    if (!code.has(i) && !delims.has(i) && l.replace(/`+[^`]*`+/g, '').includes('<!--')) {
+      fail(`${file}:${i + 1}: an HTML comment hides text from a reader; delete it (or quote "<!--" in a code span)`);
+    }
+  });
   // Underlined (Setext) headings are refused outright: what is a heading is then decided by "#" lines.
   for (const i of underlineLines(md)) fail(`${file}:${i + 1}: a line of only "-" or "=" right under text makes that text a heading; use "## " headings (and a blank line above a "---" rule)`);
   for (const n of names) {
     // Every place a person could read as this section: parsed headings, and (parser-free) every line whose
     // only words are the name. Their union is counted, one heading counting once.
-    const parsed = headings(md).list.filter((h) => h.level === 2 && plainName(h.name) === plainName(n));
+    const parsed = headings(md).list.filter((h) => h.level === 2 && namesSection(h.name, n));
     const loose = nameLines(md, n).filter((i) => !parsed.some((h) => i >= h.line && i <= h.end));
     const c = parsed.length + loose.length;
     if (c > 1) fail(`${file} has ${c} "## ${n}" sections; keep one (the name may stand on a line of its own only once, code examples included)`);
@@ -193,9 +200,9 @@ const VALIDATORS = {
   async '01-grill'(ctx) {
     const { run, fail } = ctx;
     const file = artifactPath(run, '01-grill', 'grill.md');
-    const md = readText(file);
+    const md = readMarkdown(file);
     if (md === null) return fail('01-grill/grill.md missing');
-    const decisions = listItems(section(md, 'Decisions'));
+    const decisions = listItems(section(md, 'Decisions', { evidence: true }));
     if (decisions.length === 0) fail('grill.md needs a "## Decisions" section with at least one item');
     const open = section(md, 'Open questions');
     onlyOnce(md, 'grill.md', ['Decisions', 'Open questions'], fail);
@@ -220,14 +227,14 @@ const VALIDATORS = {
 
   async '02-spec'(ctx) {
     const { run, fail } = ctx;
-    const md = readText(artifactPath(run, '02-spec', 'spec.md'));
+    const md = readMarkdown(artifactPath(run, '02-spec', 'spec.md'));
     if (md === null) return fail('02-spec/spec.md missing');
     onlyOnce(md, 'spec.md', ['Problem', 'Goals', 'Non-goals', 'Acceptance criteria'], fail);
     for (const s of ['Problem', 'Goals', 'Non-goals', 'Acceptance criteria']) {
-      const body = section(md, s);
+      const body = section(md, s, { evidence: true });
       if (body === null || !body.trim()) fail(`spec.md needs a non-empty "## ${s}" section`);
     }
-    const body = section(md, 'Acceptance criteria') || '';
+    const body = section(md, 'Acceptance criteria', { evidence: true }) || '';
     const lines = listLines(body);
     for (const l of lines.filter((x) => x.item === '')) fail(`"## Acceptance criteria" has an empty list item: "${l.raw}"`);
     const items = lines.filter((x) => x.item).map((x) => x.item);
@@ -377,10 +384,10 @@ const VALIDATORS = {
 
   async '07-retro'(ctx) {
     const { root, cfg, run, fail, info } = ctx;
-    const md = readText(artifactPath(run, '07-retro', 'retro.md'));
+    const md = readMarkdown(artifactPath(run, '07-retro', 'retro.md'));
     if (md === null) return fail('07-retro/retro.md missing');
     onlyOnce(md, 'retro.md', ['Corrections'], fail);
-    const body = section(md, 'Corrections');
+    const body = section(md, 'Corrections', { evidence: true });
     if (body === null) return fail('retro.md needs a "## Corrections" section (each item ends in "check: <id>" or "prose: <why>", or write "none")');
     if (!body.trim()) return fail('"## Corrections" is empty: list each correction, or write "none"');
     const isNone = /^none\.?$/i.test(body.trim());
