@@ -15,6 +15,8 @@ export const HOLDOUT_FILE = 'scenarios.json';
 /** How the commitment is computed: 2 = exact bytes, links refused. Older commitments must be redone. */
 export const HOLDOUT_FORMAT = 2;
 
+const WIN = process.platform === 'win32';
+
 /** True for lockin's own variables, in any letter case (Windows environment names ignore case). */
 export const isLockinVar = (name) => /^lockin_/i.test(name);
 
@@ -32,9 +34,24 @@ export function holdoutDir(env) {
   const raw = key ? env[key] : null;
   if (!raw || !raw.trim()) return null;
   const v = raw.trim();
-  // Absolute, but not normalized: `..` must be applied after the links before it are followed.
   const p = v === '~' || v.startsWith('~/') || v.startsWith('~\\') ? `${os.homedir()}${v.slice(1)}` : v;
+  // Windows applies `..` to the text before it opens anything, and a drive-relative path (C:qa) uses that
+  // drive's current folder: path.resolve does both. POSIX applies `..` after the links before it are
+  // followed, so there the path is made absolute but not normalized.
+  if (WIN) return path.resolve(p);
   return path.isAbsolute(p) ? p : `${process.cwd()}${path.sep}${p}`;
+}
+
+/**
+ * Every spelling of the holdout folder that names it to a tool: as configured, normalized (Windows), and
+ * canonical. The guard refuses a tool call that names any of them.
+ */
+export function holdoutSpellings(env) {
+  const dir = holdoutDir(env);
+  if (!dir) return [];
+  const out = new Set([dir]);
+  try { out.add(fs.realpathSync.native(dir)); } catch { /* not there (yet): the configured spelling still counts */ }
+  return [...out];
 }
 
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -66,13 +83,15 @@ const real = (p) => {
  */
 export function spellings(start) {
   const out = [start];
+  out.complete = false; // true only when the walk reached the end of the path
   const sepRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
   const split = (p) => {
     const { root } = path.parse(p);
     return [root, p.slice(root.length).split(sepRe).filter(Boolean)];
   };
   // Not path.resolve: it would apply `..` to the text before links are followed.
-  let [prefix, queue] = split(path.isAbsolute(start) ? start : `${process.cwd()}${path.sep}${start}`);
+  // (Windows does apply it to the text first, so there the path is normalized as Windows does.)
+  let [prefix, queue] = split(WIN ? path.resolve(start) : path.isAbsolute(start) ? start : `${process.cwd()}${path.sep}${start}`);
   let links = 0;
   while (queue.length) {
     const c = queue.shift();
@@ -97,10 +116,12 @@ export function spellings(start) {
     if (++links > 40) return out;
     // Windows reports a junction's target in its long form (\\?\C:\...).
     const target = decodePath(fs.readlinkSync(next, { encoding: 'buffer' })).replace(/^\\\\\?\\/, '');
-    const [root, parts] = split(path.isAbsolute(target) ? target : `${prefix}${path.sep}${target}`);
+    const joined = path.isAbsolute(target) ? target : `${prefix}${path.sep}${target}`;
+    const [root, parts] = split(WIN ? path.resolve(joined) : joined);
     prefix = root;
     queue = [...parts, ...queue];
   }
+  out.complete = true;
   return out;
 }
 
@@ -144,6 +165,8 @@ function loadHoldoutPaths(root, env) {
   // And every spelling the path takes while links are resolved (a shortcut to a link inside the checkout
   // that leads outside, with or without folders below it): each must be outside the repo.
   const hops = spellings(dir);
+  // A walk that stopped early (a folder on the way missing, too many links) checked only part of the path.
+  if (!hops.complete) return { error: `the ${HOLDOUT_ENV} path can't be checked all the way (a folder on it is missing, or links loop); give the folder's plain path`, detail: dir };
   if (within(realRoot, realDir) || hops.some((h) => intoRepo(h) || viaRepo(h))) return { error: `${HOLDOUT_ENV} is inside the repository, where the builder can read it; keep hidden scenarios outside the repo`, detail: realDir };
   if (within(realDir, realRoot)) return { error: `${HOLDOUT_ENV} contains the repository; point it at a folder of its own`, detail: realDir };
   const hashed = folderHash(realDir);

@@ -11,7 +11,7 @@ import { appendEvent } from '../lib/ledger.mjs';
 import { runAllChecks, stubSource } from '../lib/checks.mjs';
 import { lockedSlices } from '../lib/gates.mjs';
 import { resolveCommand, runArgv } from '../lib/exec.mjs';
-import { holdoutDir, withoutLockinVars } from '../lib/holdout.mjs';
+import { holdoutSpellings, withoutLockinVars } from '../lib/holdout.mjs';
 
 export const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MARK_START = '<!-- lockin:start -->';
@@ -474,7 +474,9 @@ export function runsLockinCheck(text) {
     // `return`, `exec`) means nothing after it counts. `exit 1` and other literal failures are fine: they
     // block the commit too.
     const exits = [...t.matchAll(/(?:^|[\s;&|(])(exit|return)(?=\s|;|\)|$)\s*([^\s;)&|]*)/g)];
-    if (exits.some((x) => x[1] === 'return' || !/^[1-9]\d*$/.test(x[2])) || /^exec\s/.test(t)) return false;
+    // `exec`, `eval`, `source` or `.` anywhere in a command list hands control to something else, which may
+    // exit successfully without coming back (`[ -x ./shared ] && exec ./shared`).
+    if (exits.some((x) => x[1] === 'return' || !/^[1-9]\d*$/.test(x[2])) || /(?:^|[;&|(]\s*)(exec|eval|source|\.)(?=\s|$)/.test(t)) return false;
     // A line ending in `&&`, `||` or `|` (a comment may follow) continues on the next line, which then runs
     // only on a condition: unverified, like a backslash continuation.
     if (l !== t || /^(if|case|while|until|for|select|function|then|else|elif|do)(\s|$|;)|[{(]\s*$|\\$|^[^#]*\(\)|(&&|\|\|?)\s*(#.*)?$/.test(t)) return false;
@@ -599,8 +601,9 @@ export function guardDecision(payload, { hooksDir = null, holdout = null } = {})
     .filter((x) => typeof x === 'string').map((x) => x.replace(/\\/g, '/').toLowerCase());
   const shell = payload && /^(Bash|PowerShell)$/.test(payload.tool_name);
   if (shell && reach.some((x) => x.includes('lockin_holdout'))) return { block: true, why: 'hidden scenarios (LOCKIN_HOLDOUT) are not for agents' };
-  if (holdout) {
-    const h = holdout.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  // `holdout`: the folder's spellings (as configured, canonical); a tool call naming any of them is refused.
+  for (const one of [].concat(holdout || [])) {
+    const h = one.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
     if (h && reach.some((x) => x.includes(h))) return { block: true, why: 'hidden scenarios are not for agents' };
   }
   let pathRules = PATH_RULES;
@@ -642,7 +645,7 @@ export async function guard({ io }) {
   } catch {
     return 0; // not a hook payload; nothing to judge
   }
-  const d = guardDecision(payload, { hooksDir: hooksDirFor(typeof payload.cwd === 'string' ? payload.cwd : io.cwd), holdout: holdoutDir(io.env) && path.resolve(holdoutDir(io.env)) }); // the guard matches normalized text
+  const d = guardDecision(payload, { hooksDir: hooksDirFor(typeof payload.cwd === 'string' ? payload.cwd : io.cwd), holdout: holdoutSpellings(io.env) });
   if (d.block) {
     io.err(`lockin guard: blocked. ${d.why}.`);
     return 2;

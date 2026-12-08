@@ -37,8 +37,8 @@ test('R13-2: `..` in a link target is applied after the links before it, as the 
   const work = tmpDir();
   fs.symlinkSync(path.join(repoDir, 'releases'), path.join(work, 'current'));
   fs.symlinkSync(`${work}/current/../hidden`, path.join(work, 'qa'));
-  assert.equal(fs.realpathSync(path.join(work, 'qa')), fs.realpathSync(vault), 'the kernel reaches the vault through the repo');
-  assert.ok(spellings(path.join(work, 'qa')).some((p) => fs.existsSync(p) && fs.realpathSync(p) === fs.realpathSync(vault) && fs.lstatSync(p).isSymbolicLink() && p.startsWith(fs.realpathSync(repoDir))), 'the walk visits the link inside the repo');
+  assert.equal(fs.realpathSync.native(path.join(work, 'qa')), fs.realpathSync.native(vault), 'the kernel reaches the vault through the repo');
+  assert.ok(spellings(path.join(work, 'qa')).some((p) => fs.existsSync(p) && fs.realpathSync.native(p) === fs.realpathSync.native(vault) && fs.lstatSync(p).isSymbolicLink() && p.startsWith(fs.realpathSync.native(repoDir))), 'the walk visits the link inside the repo');
   assert.match(loadHoldout(repoDir, { LOCKIN_HOLDOUT: path.join(work, 'qa') }).error, /inside the repository/);
   // The same `..` written in the configured path.
   assert.match(loadHoldout(repoDir, { LOCKIN_HOLDOUT: `${work}/current/../hidden` }).error, /inside the repository/);
