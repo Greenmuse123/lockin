@@ -214,27 +214,35 @@ function emphasisMarks(out, kinds) {
     if (kinds[j] !== 'p') return 'punct';
     const u = out.charCodeAt(j);
     const c = u >= 0xdc00 && u <= 0xdfff && j > 0 ? out.slice(j - 1, j + 1) : u >= 0xd800 && u <= 0xdbff ? out.slice(j, j + 2) : out[j];
-    if (/\s/u.test(c)) return 'ws';
+    if (/[\p{Zs}\t\n\f\r]/u.test(c)) return 'ws'; // CommonMark whitespace: not U+2028, not JavaScript's \s
     return /[\p{P}\p{S}]/u.test(c) ? 'punct' : 'other';
   };
+  // Runs form a linked list; a failed search records its floor per (mark, closer can open, length mod 3),
+  // the CommonMark openers_bottom, so no later closer of that class searches the same runs again.
   const process = (list) => {
+    list.forEach((r, i) => { r.prev = i - 1; r.next = i + 1; });
+    const unlink = (i) => { const r = list[i]; if (r.prev >= 0) list[r.prev].next = r.next; if (r.next < list.length) list[r.next].prev = r.prev; };
+    const floors = new Map();
     for (let ci = 0; ci < list.length; ) {
       const c = list[ci];
-      if (!c.close || c.len === 0) { ci++; continue; }
-      let oi = ci - 1;
-      for (; oi >= 0; oi--) {
+      if (!c.close) { ci = c.next; continue; }
+      const key = c.ch + (c.open ? 1 : 0) + (c.orig % 3);
+      const floor = floors.has(key) ? floors.get(key) : -1;
+      let oi = c.prev;
+      for (; oi > floor; oi = list[oi].prev) {
         const o = list[oi];
-        if (o.dead || !o.open || o.len === 0 || o.ch !== c.ch) continue;
+        if (!o.open || o.ch !== c.ch) continue;
         if ((o.close || c.open) && (o.orig + c.orig) % 3 === 0 && !(o.orig % 3 === 0 && c.orig % 3 === 0)) continue;
         break;
       }
-      if (oi < 0) { if (!c.open) c.dead = true; ci++; continue; }
+      if (oi <= floor) { floors.set(key, c.prev); const nx = c.next; if (!c.open) unlink(ci); ci = nx; continue; }
       const o = list[oi];
       const use = o.len >= 2 && c.len >= 2 ? 2 : 1;
       for (let k = 0; k < use; k++) { hidden.add(o.start + o.len - 1 - k); hidden.add(c.start + k); }
       o.len -= use; c.start += use; c.len -= use;
-      for (let k = oi + 1; k < ci; k++) list[k].dead = true;
-      if (c.len === 0) ci++;
+      o.next = ci; c.prev = oi; // the runs between them can no longer pair
+      if (o.len === 0) unlink(oi);
+      if (c.len === 0) { const nx = c.next; unlink(ci); ci = nx; }
     }
   };
   const runs = [];
@@ -277,12 +285,20 @@ export function proseReason(item) {
     if (kinds.slice(k, k + 6) === 'pppppp' && (b < 0 || out[b] === ' ' || out[b] === '\t')) at = k;
   }
   if (at < 0) return null;
-  let reason = ''; // out and kinds share UTF-16 offsets
-  for (let j = at + 6; j < out.length; j++) if (shown(j)) reason += out[j];
-  reason = reason.trim();
-  // Emphasis and link punctuation are not rendered: a reason that still reads as another marker once they
-  // are dropped ("**prose:**", "[](/u)prose:") is ambiguous and refused.
-  if (/prose\s*:/i.test(reason.replace(/[*_~[\]`\\<>]/g, ''))) return null;
+  // The rendered reason: out and kinds share UTF-16 offsets; an escape shows its punctuation once. A reason
+  // that renders another marker ("**prose:**", "[](/u)prose:") is ambiguous and refused, and so is one that
+  // reads as a marker once plain "~" marks (unpaired here, possibly strikethrough) are dropped.
+  let reason = '';
+  let bare = '';
+  for (let j = at + 6; j < out.length; j++) {
+    if (!shown(j)) continue;
+    if (kinds[j] === 'e') { reason += out[j + 1]; bare += out[j + 1]; j++; continue; }
+    reason += out[j];
+    if (!(kinds[j] === 'p' && out[j] === '~')) bare += out[j];
+  }
+  const blank = /^[ \t]+|[ \t]+$/g;
+  reason = reason.replace(blank, '');
+  if (/prose\s*:/i.test(bare)) return null;
   return /[\p{L}\p{N}]/u.test(reason) ? reason : null;
 }
 

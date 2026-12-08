@@ -430,7 +430,7 @@ export function listItemText(line) {
   if (i === line.length) return ''; // a bare marker
   const pad = col - markEnd;
   if (pad < 1 || pad > 4) return null; // no padding, or an indented code block
-  return line.slice(i).trimEnd();
+  return line.slice(i).replace(/[ \t]+$/, ''); // only Markdown's own blanks end an item: U+2028 and NBSP stay
 }
 
 /**
