@@ -16,18 +16,22 @@ export function resolveCommand(cmd, env = process.env, cwd = process.cwd()) {
     const abs = path.resolve(cwd, cmd); // relative commands resolve against the repo, not the caller
     return fs.existsSync(abs) ? abs : null;
   }
-  return searchPath(cmd, env);
+  return searchPath(cmd, env, cwd);
 }
 
-/** The first match for `cmd` on PATH (with PATHEXT on Windows). Never the current directory. */
-export function searchPath(cmd, env = process.env) {
+/**
+ * The first match for `cmd` on PATH (with PATHEXT on Windows), as an absolute path. Never the current
+ * directory. A relative PATH entry is read against `cwd`, the folder the command will run in, so the file
+ * checked is the file launched wherever lockin itself was started.
+ */
+export function searchPath(cmd, env = process.env, cwd = process.cwd()) {
   const dirs = (env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
   const exts = _platform.win32
     ? ['', ...(env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').map((e) => e.toLowerCase())]
     : [''];
   for (const dir of dirs) {
     for (const ext of exts) {
-      const candidate = path.join(dir, cmd + ext);
+      const candidate = path.resolve(cwd, dir, cmd + ext);
       try {
         if (fs.statSync(candidate).isFile()) {
           // On Windows an extensionless match (e.g. an sh shim) is not runnable; prefer a real extension.
@@ -95,7 +99,7 @@ export function planSpawn(argv, env = process.env, cwd = process.cwd()) {
       // which cmd.exe would also search; a repo-local node.exe is never run). No silent substitutes.
       let node = shim.node;
       if (!node) {
-        const onPath = searchPath('node', env);
+        const onPath = searchPath('node', env, cwd);
         if (!onPath) throw new LockinError(`${path.basename(resolved)} runs "node" from PATH, and there is none`, 'E_NOT_FOUND', 'install Node.js or put node.exe on PATH');
         if (!/\.(exe|com)$/i.test(onPath)) {
           throw new LockinError(

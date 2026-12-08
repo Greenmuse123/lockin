@@ -128,7 +128,7 @@ export async function status({ flags, io }) {
     if (!locked.error) {
       for (const s of orderSlices(locked.slices)) {
         const ev = run.evidence('04-build').filter((e) => e.type === 'verify' && e.slice === s.id && e.slicesHash === locked.hash);
-        const mark = ev.some((e) => e.ok) ? (ev.findIndex(isRed) > -1 && ev.findIndex(isRed) < ev.findIndex((e) => e.ok) ? 'RED->GREEN' : 'GREEN (no RED first)') : ev.length ? 'RED' : 'todo';
+        const mark = ev.some((e) => e.ok) ? (ev.findIndex(isRed) > -1 && ev.findIndex(isRed) < ev.findIndex((e) => e.ok) ? 'RED->GREEN' : 'GREEN (no RED first)') : ev.some(isRed) ? 'RED' : ev.length ? 'failed, not RED (an exit 127 from an older lockin may be a command that never started: verify it RED again)' : 'todo';
         io.out(`  slice ${s.id.padEnd(28)} ${mark}`);
       }
     }

@@ -176,7 +176,10 @@ export async function advanceTo(dir, stageId) {
 // shipped earlier from the current template.
 export const OLD_05_OPENING = '# 05-prove: an independent model proves it works\n\nYou are not the builder. Assume nothing the builder said is true.';
 export const NEW_05_OPENING = "# 05-prove: a verifier proves it works\n\nYou are not the builder: a different model, unless `independence` is off in `factory/config.json` (a single adapter), in which case judge the work as a stranger's. Assume nothing the builder said is true.";
-export const before31 = (contract) => contract.replace(NEW_05_OPENING, OLD_05_OPENING);
+// R33 qualified the gate's dispatch requirement with requireDispatchedVerifier.
+export const QUALIFIER_33 = ' (unless `requireDispatchedVerifier` is `false` in `factory/config.json`, for a verifier outside lockin)';
+export const before33 = (contract) => contract.replace(QUALIFIER_33, '');
+export const before31 = (contract) => before33(contract).replace(NEW_05_OPENING, OLD_05_OPENING);
 
 // ---------- process-group fixtures (POSIX) ----------
 

@@ -91,6 +91,7 @@ const GENERATED_BEFORE = {
     'c8f695efa10efafa73faf938dfc6cb40a9c6156f86489b378418310d8be52514',
     'fedae48fdb72c2bca941657b286b92026ae148d27acddf353f2fd2871a271810',
     '56dd166977e70c84f399a7277a40741db902371add886ded836598982f58441f',
+    '9dafafde19eefa8f4b0d4d8f102551c128761dcb56845cdf88d02ae68cb97514',
   ],
   'factory/stages/03-slice/CONTEXT.md': [
     '5e64e971bdd3ee49c80b25d195be190223a9d8c770365b4181d983ac4a65b727',
@@ -402,8 +403,13 @@ export async function doctor({ flags, io }) {
 
 /** The hooks path exactly as git reports it (it may start or end with a space), or null without git. */
 function gitHooksSpelling(root) {
+  const raw = gitHooksBytes(root);
+  return raw && raw.toString().replace(/\n$/, '');
+}
+
+function gitHooksBytes(root) {
   try {
-    return execFileSync('git', ['rev-parse', '--git-path', 'hooks'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().replace(/\n$/, '');
+    return execFileSync('git', ['rev-parse', '--git-path', 'hooks'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     return null;
   }
@@ -416,8 +422,12 @@ function gitHooksSpelling(root) {
  * system, not path text, applies the `..`), as git's open() will.
  */
 function hooksPathProblem(root) {
-  const out = gitHooksSpelling(root);
-  if (out === null || process.platform === 'win32') return null;
+  const raw = gitHooksBytes(root);
+  if (raw === null) return null;
+  const out = raw.toString().replace(/\n$/, '');
+  // A byte that is not UTF-8 decodes to U+FFFD: a path built from that text would name another folder.
+  if (!Buffer.from(raw.toString()).equals(raw)) return `git's hooks path is not valid UTF-8 (${JSON.stringify(out)}), so lockin cannot name the folder git uses`;
+  if (process.platform === 'win32') return null;
   const parts = out.split('/');
   for (let i = 1; i < parts.length; i++) {
     if (parts[i] !== '..') continue;
@@ -677,7 +687,10 @@ export function lockinCheckLine(text) {
 function hookRunnable(file) {
   if (process.platform === 'win32') return true;
   try {
-    return Boolean(fs.statSync(file).mode & 0o100);
+    // git asks whether this user may execute it, not whether its owner may (a shared 0744 hook is skipped).
+    if (!fs.statSync(file).isFile()) return false;
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
   } catch {
     return false;
   }

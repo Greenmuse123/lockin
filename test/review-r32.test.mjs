@@ -50,6 +50,8 @@ test('R32-2: a failing exit-127 record from before launch failures were told apa
   // What an older lockin wrote for a test script the OS refused to start: failing, exit 127, no `started`.
   const run = openRun(dir);
   run.log({ type: 'verify', slice: 'greet', ok: false, slicesHash: lockedSlices(run).hash, results: [{ argv: SLICES.slices[0].verify[0], code: 127 }] });
+  // R33-4: status does not call it RED before the user goes on to record GREEN.
+  assert.match((await cli(dir, ['status'])).out, /slice greet\s+failed, not RED .*verify it RED again/);
   write(dir, 'greet.test.mjs', TEST_SRC);
   write(dir, 'greet.mjs', 'export const greet = (n) => `Hello, ${n}!`;\n');
   assert.equal((await cli(dir, ['verify', '--slice', 'greet'])).code, 0);

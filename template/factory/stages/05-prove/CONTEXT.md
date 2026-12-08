@@ -27,4 +27,4 @@ You are not the builder: a different model, unless `independence` is off in `fac
 ```
 
 ## Gate
-The latest proof passed and matches the current tree. The verifier was dispatched after it and its LOCKIN_VERDICT line said SHIP for that proof. `verdict.json` agrees. The two models differ (unless `independence` is off in `factory/config.json`, as `init --adapters` with one adapter sets it). **Human approval.**
+The latest proof passed and matches the current tree. The verifier was dispatched after it and its LOCKIN_VERDICT line said SHIP for that proof (unless `requireDispatchedVerifier` is `false` in `factory/config.json`, for a verifier outside lockin). `verdict.json` agrees. The two models differ (unless `independence` is off in `factory/config.json`, as `init --adapters` with one adapter sets it). **Human approval.**

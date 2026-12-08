@@ -74,7 +74,7 @@ export async function dispatch({ args, flags, io }) {
   fs.mkdirSync(path.dirname(logFile), { recursive: true });
   fs.writeFileSync(logFile, r.fullStdout, { flag: 'wx' });
   const decided = proof ? parseVerdict(r.fullStdout) : null;
-  if (proof) io.err(decided ? `[lockin] verifier verdict: ${decided.verdict} for proof ${decided.proof.slice(0, 12)}` : '[lockin] the verifier printed no LOCKIN_VERDICT line; the 05 gate will refuse its verdict');
+  if (proof) io.err(decided ? `[lockin] verifier verdict: ${decided.verdict} for proof ${decided.proof.slice(0, 12)}` : `[lockin] the verifier printed no LOCKIN_VERDICT line; ${cfg.requireDispatchedVerifier ? 'the 05 gate will refuse its verdict' : 'requireDispatchedVerifier is off, so the 05 gate does not need one'}`);
   run.log({
     type: 'dispatch', stage: run.stageId, role, adapter: adapterName, model: adapter.model, slice: flags.slice || null,
     ...(proof ? { proofAtDispatch: proof.hash, decision: decided ? decided.verdict : null, decisionProof: decided ? decided.proof : null, transcriptHash: sha256(r.fullStdout) } : {}),
