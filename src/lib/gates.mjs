@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONTAINER, hasOpenLink, hasProse, headings, showsText, visibleText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
+import { CONTAINER, hasOpenLink, hasOpenTag, hasProse, headings, showsText, visibleText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -216,6 +216,8 @@ function onlyOnce(md, file, names, fail) {
       fail(`${file}:${i + 1}: a fence inside a block quote is not supported; put the example in an unquoted fence`);
     } else if (hasOpenLink(l)) {
       fail(`${file}:${i + 1}: a link that does not close on its line is not supported; keep each link on one line`);
+    } else if (hasOpenTag(l)) {
+      fail(`${file}:${i + 1}: an HTML tag that does not close on its line is not supported; keep each tag on one line`);
     } else if (l.includes(']:')) { // raw: a code span cannot be told from a backtick in a label or title
       fail(`${file}:${i + 1}: "]:" can make a link reference definition, invisible to a reader; write the link inline`);
     }
@@ -450,7 +452,7 @@ const VALIDATORS = {
     for (const item of items) {
       const check = item.match(/\bcheck:\s*([a-z0-9][a-z0-9-]*)\s*\.?\s*$/i);
       const proseHit = visibleText(item).match(/\bprose:\s*(\S[\s\S]*)$/i); // in the text a reader sees (never a link title)
-      const proseM = proseHit && showsText(proseHit[1]) ? proseHit : null; // a reason a reader can see
+      const proseM = proseHit && /[\p{L}\p{N}]/u.test(proseHit[1]) ? proseHit : null; // already visible text: not parsed again
       if (check) {
         const c = known.get(check[1]);
         if (!c) { fail(`correction points to check "${check[1]}" but factory/checks has no such check`); continue; }

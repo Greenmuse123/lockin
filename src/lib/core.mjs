@@ -385,80 +385,78 @@ export function showsText(text) {
 }
 
 /**
- * The text a reader sees, approximately: leading container markers removed, then inline tags (attribute
- * values stay inside their tag), then each link's destination and title. Code-span contents stay literal
- * (a `<dialog>` in backticks is seen) when the text holds no link; beside a link the pairing of backticks is
- * ambiguous, so tags are removed everywhere (failing closed).
+ * The text a reader sees, approximately: leading container markers removed, then one left-to-right pass over
+ * inline tokens, the first to start winning: a complete inline tag is removed whole (backticks and "](" in
+ * its attributes stay inside it), a code span keeps its contents literal (a `<dialog>` in backticks is
+ * seen), and an inline link keeps its label and loses its destination and title, both read from the
+ * original text (an angle destination is never taken for a tag).
  */
 export function visibleText(text) {
-  const s = String(text).replace(CONTAINER, '');
-  if (s.includes('](') || !s.includes('`')) return stripLinkTargets(s.replace(INLINE_TAG, ''));
-  return codeParts(s).map((p) => (p.code ? p.text : p.text.replace(INLINE_TAG, ''))).join('');
-}
-
-/** A line split into code spans (a backtick run closed by a run of the same length) and the text between. */
-function codeParts(s) {
-  const parts = [];
-  let buf = '';
-  let i = 0;
-  while (i < s.length) {
-    if (s[i] === '\\' && i + 1 < s.length) { buf += s.slice(i, i + 2); i += 2; continue; }
-    if (s[i] !== '`') { buf += s[i++]; continue; }
-    let j = i;
-    while (s[j] === '`') j++;
-    let close = -1;
-    for (let k = j; k < s.length; ) {
-      if (s[k] !== '`') { k++; continue; }
-      let m = k;
-      while (s[m] === '`') m++;
-      if (m - k === j - i) { close = k; break; }
-      k = m;
-    }
-    if (close < 0) { buf += s.slice(i, j); i = j; continue; }
-    parts.push({ code: false, text: buf }, { code: true, text: s.slice(j, close) });
-    buf = '';
-    i = close + (j - i);
-  }
-  parts.push({ code: false, text: buf });
-  return parts;
+  return inline(String(text).replace(CONTAINER, '')).out;
 }
 
 /** True when a line opens an inline link ("](") that does not close on that line (a link split across lines). */
 export function hasOpenLink(text) {
-  return scanLinks(String(text)).open;
+  return inline(String(text)).open;
+}
+
+/** True when a line starts an inline tag ("<span ...") that does not close on that line. */
+export function hasOpenTag(text) {
+  return inline(String(text)).openTag;
+}
+
+/** The inline pass behind visibleText, hasOpenLink and hasOpenTag. */
+function inline(s) {
+  let out = '';
+  let open = false;
+  let openTag = false;
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] === '\\' && i + 1 < s.length) { out += s.slice(i, i + 2); i += 2; continue; } // an escape is text
+    if (s[i] === '<') {
+      TAG_AT.lastIndex = i;
+      const t = TAG_AT.exec(s);
+      if (t) { i += t[0].length; continue; }
+      if (/^<\/?[A-Za-z][A-Za-z0-9-]*(?:\s|$)/.test(s.slice(i))) openTag = true; // may close on a later line
+    }
+    if (s[i] === '`') {
+      let j = i;
+      while (s[j] === '`') j++;
+      const close = codeClose(s, j, j - i);
+      if (close < 0) { out += s.slice(i, j); i = j; continue; }
+      out += s.slice(j, close);
+      i = close + (j - i);
+      continue;
+    }
+    if (s[i] === ']' && s[i + 1] === '(') {
+      const end = linkEnd(s, i + 2);
+      if (end < 0) { open = true; out += ']('; i += 2; continue; } // not a link: "](" is text
+      out += ']';
+      i = end;
+      continue;
+    }
+    out += s[i++];
+  }
+  return { out, open, openTag };
+}
+
+/** Where a code span whose opening run of n backticks ends at j closes (the start of the closing run), or -1. */
+function codeClose(s, j, n) {
+  for (let k = j; k < s.length; ) {
+    if (s[k] !== '`') { k++; continue; }
+    let m = k;
+    while (s[m] === '`') m++;
+    if (m - k === n) return k;
+    k = m;
+  }
+  return -1;
 }
 
 /** Leading quote and list markers, in any mix ("- > ", "> 1. "). */
 export const CONTAINER = /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))*/;
 
 /** An inline HTML open or close tag, attribute values quoted or not. */
-const INLINE_TAG = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/g;
-
-/**
- * Text with each inline link's destination and title removed, its label kept: after "](" come optional
- * spaces, a destination (<...>, or non-space characters with balanced parentheses and backslash escapes),
- * optional spaces and a title ("...", '...' or (...)), optional spaces and the closing ")". Text after the
- * link is kept.
- */
-function stripLinkTargets(s) {
-  return scanLinks(s).out;
-}
-
-/** The link scan behind stripLinkTargets; open is true when a "](" is not completed by a closing ")". */
-function scanLinks(s) {
-  let out = '';
-  let open = false;
-  let i = 0;
-  while (i < s.length) {
-    const k = s.indexOf('](', i);
-    if (k < 0) { out += s.slice(i); break; }
-    out += s.slice(i, k + 1);
-    const end = linkEnd(s, k + 2);
-    if (end < 0) { open = true; out += '('; i = k + 2; continue; } // not a link: the "(" is text
-    i = end;
-  }
-  return { out, open };
-}
+const TAG_AT = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/y;
 
 /** Where an inline link that starts its destination at j ends (past its ")"), or -1 when it is not a link. */
 function linkEnd(s, j) {
@@ -589,7 +587,8 @@ export function section(markdown, name, { evidence = false } = {}) {
  * a marker with nothing after it), or null for a line that is not a list item.
  */
 export function listLines(text) {
-  return String(text || '').split('\n').filter((l) => l.trim()).map((l) => ({ raw: l.trim(), item: listItemText(l) }));
+  // A list item whose content is indented code inside a container ("- >     text") says nothing: an empty item.
+  return String(text || '').split('\n').filter((l) => l.trim()).map((l) => ({ raw: l.trim(), item: containerCode(l) ? '' : listItemText(l) }));
 }
 
 /** Bullet or numbered list items in a block of markdown. */
@@ -597,7 +596,7 @@ export function listItems(text) {
   if (!text) return [];
   return text
     .split('\n')
-    .map(listItemText) // every character, a pasted line separator too; indented code is not an item
+    .map((l) => (containerCode(l) ? null : listItemText(l))) // every character, a pasted line separator too; indented code (in a container too) is not an item
     .filter(Boolean)
     .map((t) => t.trim())
     .filter(showsText); // an item a reader sees says something (an empty link label does not)
