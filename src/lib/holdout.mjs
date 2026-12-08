@@ -61,7 +61,16 @@ export function loadHoldout(root, env) {
   // Canonical paths: a link or junction can't smuggle the folder into the repo, nor the repo into it.
   const realRoot = real(root) || path.resolve(root);
   // Both the path as configured (a link inside the repo pointing out) and where it really leads.
-  if (within(path.resolve(root), dir) || within(realRoot, dir) || within(realRoot, realDir)) return { error: `${HOLDOUT_ENV} is inside the repository, where the builder can read it; keep hidden scenarios outside the repo`, detail: realDir };
+  // Also every folder on the way to it, canonically: a path that reaches the repo through another name
+  // (an alias of the checkout) and then a link inside it is still a path into the repo.
+  const viaRepo = () => {
+    for (let p = path.dirname(dir); ; p = path.dirname(p)) {
+      const r = real(p);
+      if (r && within(realRoot, r)) return true;
+      if (path.dirname(p) === p) return false;
+    }
+  };
+  if (within(path.resolve(root), dir) || within(realRoot, dir) || within(realRoot, realDir) || viaRepo()) return { error: `${HOLDOUT_ENV} is inside the repository, where the builder can read it; keep hidden scenarios outside the repo`, detail: realDir };
   if (within(realDir, realRoot)) return { error: `${HOLDOUT_ENV} contains the repository; point it at a folder of its own`, detail: realDir };
   const hashed = folderHash(realDir);
   if (hashed.error) return hashed;

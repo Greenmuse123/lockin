@@ -128,10 +128,13 @@ test('R9-6: only eligible paths are classified in the index, and a large CRLF fi
   write(dir, '.gitattributes', '* text=auto\n');
   bytes(dir, 'blob.bin', 'a\0\r\nb\r\n');
   bytes(dir, 'notes.txt', 'a\r\nb\r\n');
-  commit(dir, 'both');
+  bytes(dir, 'lone.bin', 'a\0\rb\n'.repeat(1000)); // a CR but no CRLF: never converted, never asked about
+  bytes(dir, 'plain.txt', 'a\nb\n');
+  commit(dir, 'all');
   _lineEndings.queried.length = 0;
   proven(dir);
-  assert.deepEqual(_lineEndings.queried, ['notes.txt'], 'the binary file is never asked about');
+  // What reached git's own invocations: only files holding a CRLF.
+  assert.deepEqual(_lineEndings.queried.flat().sort(), ['blob.bin', 'notes.txt']);
 
   const big = gitRepo();
   write(big, '.gitattributes', '* text\n');

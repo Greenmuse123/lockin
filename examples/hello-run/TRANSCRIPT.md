@@ -243,7 +243,7 @@ slice greet-name: RED
     # cancelled 0
     # skipped 0
     # todo 0
-    # duration_ms 71.7416
+    # duration_ms 73.6565
 [exit 1]
 ```
 
@@ -287,7 +287,7 @@ slice greet-empty: RED
     # cancelled 0
     # skipped 0
     # todo 0
-    # duration_ms 71.421
+    # duration_ms 71.6053
 [exit 1]
 ```
 
@@ -331,8 +331,8 @@ slice greet-name: GREEN
   $ node --test greet.test.mjs  -> exit 0
 slice greet-empty: GREEN
   $ node --test greet-empty.test.mjs  -> exit 0
-proof 66785e4e3eb8… PASSED over 32 files
-next: node factory/lockin.mjs dispatch verifier. It inspects the real behavior against THIS proof (it must not run prove again), prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "66785e4e3eb8…"
+proof be9745a831d2… PASSED over 32 files
+next: node factory/lockin.mjs dispatch verifier. It inspects the real behavior against THIS proof (it must not run prove again), prints LOCKIN_VERDICT, and writes 05-prove/proof.md + verdict.json with "proof": "be9745a831d2…"
 [exit 0]
 ```
 
@@ -341,9 +341,9 @@ The verdict only counts after the verifier was actually dispatched on this proof
 ```console
 $ node factory/lockin.mjs dispatch verifier
 [verifier stub] received 3260 bytes of scoped context
-LOCKIN_VERDICT {"verdict":"SHIP","proof":"66785e4e3eb8…"}
+LOCKIN_VERDICT {"verdict":"SHIP","proof":"be9745a831d2…"}
 [lockin] dispatch verifier -> demo/verifier-stub (node demo/verifier.mjs), 2731 bytes of context
-[lockin] verifier verdict: SHIP for proof 66785e4e3eb8
+[lockin] verifier verdict: SHIP for proof be9745a831d2
 [exit 0]
 ```
 
@@ -358,7 +358,7 @@ LOCKIN_VERDICT {"verdict":"SHIP","proof":"66785e4e3eb8…"}
 ```json
 {
   "verdict": "SHIP",
-  "proof": "66785e4e3eb8902e50259a26a5c0d2891d4f770e05e7633fa0714950243871bd",
+  "proof": "be9745a831d2433491cf622dcf9e10d6c87a719b2f6b39d5eb99d6dce675c0dc",
   "builder_model": "demo/builder-stub",
   "verifier_model": "demo/builder-stub",
   "notes": "demo: same model on purpose"
@@ -379,7 +379,7 @@ gate 05-prove: FAIL (2)
 ```json
 {
   "verdict": "SHIP",
-  "proof": "66785e4e3eb8902e50259a26a5c0d2891d4f770e05e7633fa0714950243871bd",
+  "proof": "be9745a831d2433491cf622dcf9e10d6c87a719b2f6b39d5eb99d6dce675c0dc",
   "builder_model": "demo/builder-stub",
   "verifier_model": "demo/verifier-stub",
   "notes": "both criteria observed on the real module"
@@ -411,12 +411,12 @@ now at 06-ship. next: commit or open the PR; write 06-ship/ship.md with the SHA 
 `factory/runs/001-greeting-function/06-ship/ship.md`
 ```markdown
 # Ship
-Committed 0319f43: greet(name) with empty-name fallback.
+Committed 768d6d0: greet(name) with empty-name fallback.
 ```
 
 ```console
 $ node factory/lockin.mjs gate
-shipped: commit 0319f43d28c46dfe216742b4a27cd51d3d4684f7 (commit verified against the proof)
+shipped: commit 768d6d0450198347cbcdb0ea30d3ecda97cc90c4 (commit verified against the proof)
 gate 06-ship: PASS
 now at 07-retro. next: list every correction in 07-retro/retro.md; encode each as a check (`lockin learn`) or justify prose (skill: lockin-prove)
 [exit 0]

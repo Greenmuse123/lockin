@@ -84,46 +84,6 @@ export function gitSeesBinary(bytes) {
   return lonecr > 0 || nul > 0 || (printable >> 7) < nonprintable;
 }
 
-/**
- * How `git add` treats CRLF for each path, as convert.c decides it (convert_attrs, git_path_check_crlf,
- * git_path_check_eol): 'text' (always converted), 'auto' (converted unless git's binary test, or a
- * staged blob that already has CRLF, says otherwise), or null (never).
- *   text / crlf set, crlf=input -> text;  -text / -crlf -> null;  text=auto -> auto;
- *   otherwise eol=lf|crlf -> text;  otherwise core.autocrlf true|input -> auto;  otherwise null.
- * Any other value (eol set or unset without a value, text=foo) is ignored, as git ignores it.
- */
-function lineEndingRules(cwd, paths) {
-  let autocrlf = 'false';
-  try { autocrlf = git(cwd, ['config', 'core.autocrlf']).trim().toLowerCase(); } catch { /* unset */ }
-  const attrs = new Map();
-  if (paths.length) {
-    const out = execFileSync('git', ['check-attr', '-z', '--stdin', 'text', 'crlf', 'eol'], {
-      cwd, input: `${paths.join('\0')}\0`, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 1024 * 1024 * 1024,
-    }).toString().split('\0');
-    for (let i = 0; i + 2 < out.length; i += 3) {
-      const a = attrs.get(out[i]) || {};
-      a[out[i + 1]] = out[i + 2];
-      attrs.set(out[i], a);
-    }
-  }
-  // One parser for `text` and the legacy `crlf` attribute, as git_path_check_crlf is used for both.
-  const crlfAction = (v) => {
-    if (v === 'set') return 'text';
-    if (v === 'unset') return null;
-    if (v === 'input') return 'text';
-    if (v === 'auto') return 'auto';
-    return undefined; // unspecified, or a value git does not know
-  };
-  return (p) => {
-    const a = attrs.get(p) || {};
-    let action = crlfAction(a.text);
-    if (action === undefined) action = crlfAction(a.crlf);
-    if (action !== undefined) return action;
-    if (a.eol === 'lf' || a.eol === 'crlf') return 'text';
-    return autocrlf === 'true' || autocrlf === 'input' ? 'auto' : null;
-  };
-}
-
 function objectFormat(cwd) {
   try {
     return git(cwd, ['rev-parse', '--show-object-format']).trim() === 'sha256' ? 'sha256' : 'sha1';
@@ -166,33 +126,70 @@ function indexEntries(cwd) {
   return entries;
 }
 
-/** For tests: the paths whose staged line endings were asked about. */
+/**
+ * core.autocrlf as git reads it: `input`, or a boolean in any of git's spellings (true/yes/on/1,
+ * false/no/off/0, empty). Parsed by git itself (`--type=bool`), so nothing is guessed.
+ */
+function autocrlfOf(cwd) {
+  let raw;
+  try { raw = git(cwd, ['config', 'core.autocrlf']).trim(); } catch { return false; } // unset
+  if (raw.toLowerCase() === 'input') return 'input';
+  try { return git(cwd, ['config', '--type=bool', 'core.autocrlf']).trim() === 'true'; } catch { return false; }
+}
+
+/** For tests: the paths passed to git to classify, per invocation. */
 export const _lineEndings = { queried: [] };
 
+/** git with pathspecs read literally, however the caller's environment sets pathspec magic. */
+function literalEnv() {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (/^GIT_(LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS$/i.test(k)) delete env[k];
+  return env;
+}
+
 /**
- * Of these paths, the ones for which git keeps CRLF under automatic conversion (convert.c
- * has_crlf_in_index): the staged blob has a CRLF and is not binary by git's test. git classifies the
- * staged blobs itself (`ls-files --eol`, i/crlf or i/mixed), so no blob passes through this process, and
- * only the paths asked about are classified.
+ * git's own line-ending decision for each of these paths (`ls-files --eol`, run with literal pathspecs):
+ *   attr/  the conversion the attributes ask for, as convert.c settles it (text, crlf, eol, `text=set`
+ *          ignored as git ignores it): 'text', 'auto', null (-text), or undefined (no attribute);
+ *   i/     whether the staged blob already has CRLF and is text, in which case automatic conversion keeps
+ *          CRLF (convert.c has_crlf_in_index).
+ * Paths are passed in batches bounded by count and command-line length (Windows caps a command line).
  */
-function stagedCrlfText(cwd, paths) {
-  const out = new Set();
-  _lineEndings.queried.push(...paths.slice(0, 1000));
-  for (let i = 0; i < paths.length; i += 200) {
-    const chunk = paths.slice(i, i + 200);
+function eolInfo(cwd, paths) {
+  const info = new Map();
+  const env = literalEnv();
+  const LIMIT = 6000; // characters of path arguments per call, well under any platform's limit
+  for (let i = 0; i < paths.length;) {
+    const chunk = [];
+    let len = 0;
+    while (i < paths.length && chunk.length < 200 && (!chunk.length || len + paths[i].length + 3 <= LIMIT)) {
+      chunk.push(paths[i]);
+      len += paths[i].length + 3;
+      i++;
+    }
+    _lineEndings.queried.push(chunk);
     let text;
     try {
-      text = git(cwd, ['ls-files', '--eol', '-z', '--', ...chunk.map((p) => `:(literal)${p}`)]);
+      text = execFileSync('git', ['--literal-pathspecs', 'ls-files', '--eol', '-z', '-c', '-o', '--', ...chunk], {
+        cwd, env, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024,
+      }).toString();
     } catch (e) {
-      throw new LockinError(`cannot read the git index in ${cwd} (${e.message})`, 'E_FINGERPRINT');
+      throw new LockinError(`cannot ask git about line endings in ${cwd} (${e.message})`, 'E_FINGERPRINT');
     }
     for (const rec of text.split('\0').filter(Boolean)) {
       const tab = rec.indexOf('\t');
-      const info = rec.slice(0, tab).trim().split(/\s+/)[0]; // "i/crlf"
-      if (info === 'i/crlf' || info === 'i/mixed') out.add(rec.slice(tab + 1));
+      const head = rec.slice(0, tab);
+      const p = rec.slice(tab + 1);
+      const idx = head.trim().split(/\s+/)[0];
+      const attr = (head.match(/attr\/(.*)$/) || [, ''])[1].trim();
+      const prev = info.get(p);
+      info.set(p, {
+        attr: attr === '' ? undefined : attr === '-text' ? null : attr.startsWith('text=auto') ? 'auto' : attr.startsWith('text') ? 'text' : undefined,
+        keepsCrlf: (prev && prev.keepsCrlf) || idx === 'i/crlf' || idx === 'i/mixed',
+      });
     }
   }
-  return out;
+  return info;
 }
 
 /**
@@ -235,37 +232,39 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
   };
   visit('', '');
 
-  // Per repository, decide BEFORE reading any file which ones git would line-convert, so the bytes are
-  // read once and the LF blob id is only computed where it can count.
+  // Per repository: every file is read once, and its content hash and blob ids come from that one buffer.
+  // Only files holding a CRLF can have a converted form; git is then asked how it treats those paths.
   for (const repo of new Set(out.map((e) => e.repo))) {
     const cwd = path.join(root, repo);
     const mine = out.filter((e) => e.repo === repo && e.kind === 'file');
     if (!mine.length) continue;
     const format = gitIds ? formatOf(repo) : null;
     const index = isRepo(cwd) && !_fs.modes ? indexEntries(cwd) : null;
-    const rule = format ? lineEndingRules(cwd, mine.map((e) => under(repo, e.path))) : () => null;
-    const autoLf = []; // entries given an LF id under automatic detection, pending the index check
+    const withCrlf = []; // [entry, git's binary verdict for its bytes]
     for (const e of mine) {
       const abs = files.get(e);
-      // Every hash of this file comes from this one buffer, which is dropped before the next file.
       const bytes = fs.readFileSync(abs);
       e.sha = sha256(bytes);
       if (_fs.modes) e.exec = ownerExec(fs.statSync(abs).mode);
       else if (index) e.exec = (index.get(under(repo, e.path)) || {}).mode === '100755';
       if (!format) continue;
       e.gitId = blobId(bytes, format);
-      // The LF blob id counts only where git itself would convert these bytes (convert.c crlf_to_git):
-      // never without a rule or for -text; under automatic detection only if git would not call them
-      // binary (a lone CR, a NUL, ...) and the staged blob does not already keep CRLF.
-      const r = rule(under(repo, e.path));
-      if (r && bytes.includes('\r\n') && (r === 'text' || !gitSeesBinary(bytes))) {
-        e.gitIdLf = blobIdLf(bytes, format);
-        if (r === 'auto') autoLf.push(e);
+      if (bytes.includes('\r\n')) {
+        e.gitIdLf = blobIdLf(bytes, format); // kept below only where git would convert these bytes
+        withCrlf.push([e, gitSeesBinary(bytes)]);
       }
     }
-    if (autoLf.length) {
-      const keepsCrlf = stagedCrlfText(cwd, autoLf.map((e) => under(repo, e.path)));
-      for (const e of autoLf) if (keepsCrlf.has(under(repo, e.path))) delete e.gitIdLf;
+    if (!withCrlf.length) continue;
+    // convert.c crlf_to_git: attributes decide first (text: always; -text: never; text=auto: unless the
+    // bytes look binary or the staged blob keeps CRLF); with no attribute, core.autocrlf true or input
+    // means automatic detection, anything else means no conversion.
+    const info = eolInfo(cwd, withCrlf.map(([e]) => under(repo, e.path)));
+    const autocrlf = autocrlfOf(cwd);
+    for (const [e, binary] of withCrlf) {
+      const i = info.get(under(repo, e.path));
+      // A path git did not report on is not converted: no LF id rather than a guess.
+      const rule = !i ? null : i.attr !== undefined ? i.attr : autocrlf ? 'auto' : null;
+      if (!rule || (rule === 'auto' && (binary || i.keepsCrlf))) delete e.gitIdLf;
     }
   }
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

@@ -248,7 +248,9 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
     // Compared after expansion and normalization, so `./{run}/02-spec/spec.md` is the same input.
     const runRel = path.relative(root, run.dir).replace(/\\/g, '/');
     const expanded = path.posix.normalize(String(spec).replace(/\?$/, '').replace('{run}', runRel).replace(/\\/g, '/'));
-    if (skipped.some((id) => expanded.startsWith(`${runRel}/${id}/`))) continue;
+    // The stage folder itself or anything in it, compared as the host file system does (case on Windows).
+    const fold = (t) => (process.platform === 'win32' ? t.toLowerCase() : t).replace(/\/+$/, '');
+    if (skipped.some((id) => { const dirOf = fold(`${runRel}/${id}`); const x = fold(expanded); return x === dirOf || x.startsWith(`${dirOf}/`); })) continue;
     parts.push(...collectInput(root, run.dir, String(spec)));
   }
   if (sliceId) {
@@ -435,11 +437,13 @@ export function runsLockinCheck(text) {
         if (!/^[-+]/.test(x)) return false; // an operand that is not an -o/+o option name
         const on = x[0] === '-';
         if (x.slice(1).includes('e')) setE = on;
+        if (on && x.slice(1).includes('n')) return false; // noexec: the shell reads the rest without running it
         if (x.endsWith('o')) {
           // `-o name` (also at the end of a cluster like -euo): the next word names the option.
           const name = tok[k + 1];
           if (!name || /^[-+]/.test(name)) return false;
           if (name === 'errexit') setE = on;
+          if (on && name === 'noexec') return false;
           k++;
         }
       }
