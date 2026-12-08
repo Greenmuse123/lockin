@@ -51,7 +51,7 @@ test('R15-3: the guard matches the holdout at a path-component boundary', () => 
   assert.equal(block('Read', { file_path: path.join(vault, 'scenarios.json') }), true);
   assert.equal(block('Glob', { pattern: '*.json', path: vault }), true, 'the folder itself');
   assert.equal(block('Bash', { command: `cat "${v}/scenarios.json"` }), true);
-  assert.equal(block('Bash', { command: `ls ${v}` }), true);
+  assert.equal(block('Bash', { command: `ls "${v}"` }), true);
 });
 
 test('R15-4: an outside holdout whose spelling looks like the checkout lexically is accepted', { skip: WIN && 'Windows applies `..` lexically' }, () => {

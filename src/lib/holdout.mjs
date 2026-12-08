@@ -80,7 +80,8 @@ export function plainSpelling(p) {
  * `//x` is the local `/x`.
  */
 export function remotePath(p) {
-  return WIN && /^[\\/]{2}/.test(plainSpelling(p));
+  // A server name follows the pair: `\\\x` (three separators) is a local path from the drive's root.
+  return WIN && /^[\\/]{2}[^\\/]/.test(plainSpelling(p));
 }
 
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });

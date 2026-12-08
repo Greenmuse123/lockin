@@ -90,10 +90,14 @@ const GENERATED_BEFORE = {
     '0fccc7dd97ae7fcbe24e93630bf1eb8f8d74462725006ac277be6d3f73f49627',
     'c8f695efa10efafa73faf938dfc6cb40a9c6156f86489b378418310d8be52514',
   ],
+  'factory/stages/03-slice/CONTEXT.md': [
+    '5e64e971bdd3ee49c80b25d195be190223a9d8c770365b4181d983ac4a65b727',
+  ],
 };
 
 // The one change a customized copy must still pick up.
 const MERGE_HINT = {
+  'factory/stages/03-slice/CONTEXT.md': 'verify commands run with no shell, except that on Windows a `.cmd`/`.bat` other than an npm shim can only run through `cmd.exe`, with restricted arguments',
   'factory/stages/05-prove/CONTEXT.md': 'the verifier must NOT run prove itself ("prove already ran before you were dispatched; the proof hash is in your prompt"); a verdict counts only for the proof the verifier was dispatched for',
 };
 
@@ -519,6 +523,9 @@ function leavesLineOpen(line) {
     else if (c === '`') { if (top === '`') open.pop(); else open.push('`'); }
     else if (c === '$' && line[i + 1] === '(') { open.push(')'); i++; }
     else if (c === '(') open.push(')');
+    // A `case` pattern ends in an unmatched `)` (`text) echo x ;;`), so parentheses can't be counted inside
+    // a substitution or subshell that holds one: unverified.
+    else if (open.length && /^case(\s|$)/.test(line.slice(i)) && (i === 0 || /[\s;&|(`]/.test(line[i - 1]))) return true;
     else if (c === ')') { if (top === ')') open.pop(); }
     else if (c === '#' && (i === 0 || /[\s;]/.test(line[i - 1]))) break; // a comment: the rest is not code
   }
@@ -673,7 +680,13 @@ function shellWords(cmd, powershell = false) {
     else { w += c; has = true; }
   }
   end();
-  return words.flatMap((x) => (x.includes('=') ? [x, x.slice(x.indexOf('=') + 1)] : [x]));
+  return words.flatMap((x) => {
+    // PowerShell takes a parameter's value after a colon (`-LiteralPath:'\\server\share\x'`): the value
+    // is the path, the word as a whole is not one.
+    const param = powershell && x.match(/^-[A-Za-z][\w-]*:(.+)$/s);
+    if (param) return [param[1]];
+    return x.includes('=') ? [x, x.slice(x.indexOf('=') + 1)] : [x];
+  });
 }
 
 /**
@@ -710,7 +723,7 @@ function holdoutNamed(tool, input, shell, holdout, cwd, home) {
   // leading pair.
   const norm = (s) => {
     const t = plainSpelling(s).replace(/\\/g, '/');
-    const lead = win && t.startsWith('//') ? '/' : '';
+    const lead = remotePath(s) ? '/' : '';
     return lead + t.replace(/\/+/g, '/').replace(/\/$/, '').toLowerCase();
   };
   // Where a path really leads, except on another machine: resolving that would contact the server, so it
@@ -745,11 +758,13 @@ function holdoutNamed(tool, input, shell, holdout, cwd, home) {
     if (named(input.pattern, base)) return true;
   }
   if (shell && typeof input.command === 'string') {
-    // Comments are not code: the absolute-spelling search runs over the shell's own words.
+    // Comments are not code: the absolute-spelling search runs over the shell's own words, one argument at a
+    // time (two arguments never make one path). Each word is normalized on its own, so a UNC value
+    // (`-LiteralPath:\\server\share`, split off above) keeps its leading pair.
     const words = shellWords(input.command, tool === 'PowerShell');
-    const text = norm(words.join(' ')); // spaces: an unquoted spelling with spaces still matches
-    if (hs.some((h) => new RegExp(`${escapeRe(h)}(?=$|[/\\s"'\`;|&()<>*?,])`).test(text))) return true;
-    if (words.some((w) => named(w))) return true;
+    const res = hs.map((h) => new RegExp(`${escapeRe(h)}(?=$|[/\\s"'\`;|&()<>*?,])`));
+    const spelled = (w) => res.some((re) => re.test(norm(w)));
+    if (words.some((w) => spelled(w) || named(w))) return true;
   }
   return false;
 }
