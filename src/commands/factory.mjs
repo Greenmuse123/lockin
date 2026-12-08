@@ -143,7 +143,16 @@ export async function init({ flags, io }) {
   const plan = planInit(target, flags);
   const report = { created: [], appended: [], updated: [], kept: [], notes: [] };
   const created = [];
-  const backups = new Map();
+  const backups = new Map(); // file identity -> { path, bytes } of the original, saved before the first edit
+  const identity = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+  const save = (abs, rel) => {
+    const bytes = fs.readFileSync(abs);
+    // Editing goes through a UTF-8 string: a file in another encoding (UTF-16 with a BOM, say) would be
+    // rewritten lossily, so it is refused before anything is written.
+    if (!Buffer.from(bytes.toString('utf8')).equals(bytes)) throw new LockinError(`${rel} is not UTF-8 text; init will not edit it (convert it to UTF-8, or add the lockin block by hand)`, 'E_INIT');
+    const key = identity(abs);
+    if (!backups.has(key)) backups.set(key, { path: abs, bytes });
+  };
   try {
     for (const item of plan) {
       const entry = fs.lstatSync(item.abs, { throwIfNoEntry: false });
@@ -160,30 +169,30 @@ export async function init({ flags, io }) {
       if (item.mode === 'block') {
         const has = existing.includes(MARK_START) && existing.includes(MARK_END);
         if (!has) {
-          backups.set(item.abs, existing);
+          save(item.abs, item.rel);
           fs.writeFileSync(item.abs, `${existing.replace(/\s*$/, '')}\n\n${blockOf(item.content)}`);
           report.appended.push(item.rel);
         } else if (flags.upgrade) {
-          backups.set(item.abs, existing);
+          save(item.abs, item.rel);
           const re = new RegExp(`${MARK_START}[\\s\\S]*?${MARK_END}\\n?`);
           fs.writeFileSync(item.abs, existing.replace(re, blockOf(item.content)));
           report.updated.push(item.rel);
         } else report.kept.push(item.rel);
       } else if (item.mode === 'import') {
-        if (/^@AGENTS\.md\s*$/m.test(existing)) report.kept.push(item.rel);
+        if (/^@AGENTS\.md\s*$/m.test(existing) || identity(item.abs) === identity(path.join(target, 'AGENTS.md'))) report.kept.push(item.rel); // includes a CLAUDE.md that links to AGENTS.md
         else {
-          backups.set(item.abs, existing);
+          save(item.abs, item.rel);
           fs.writeFileSync(item.abs, `${existing.replace(/\s*$/, '')}\n\n@AGENTS.md\n`);
           report.appended.push(item.rel);
         }
       } else if (item.mode === 'tool' && flags.upgrade && existing !== item.content) {
-        backups.set(item.abs, existing);
+        save(item.abs, item.rel);
         fs.writeFileSync(item.abs, item.content);
         report.updated.push(item.rel);
       } else if (flags.upgrade && item.mode === 'create' && GENERATED_BEFORE[item.rel] && normalized(existing) !== normalized(item.content)) {
         // A file an earlier lockin generated: replace it only if nobody changed it since.
         if (GENERATED_BEFORE[item.rel].includes(sha256(normalized(existing)))) {
-          backups.set(item.abs, existing);
+          save(item.abs, item.rel);
           fs.writeFileSync(item.abs, item.content);
           report.updated.push(item.rel);
         } else {
@@ -193,7 +202,7 @@ export async function init({ flags, io }) {
       } else if (flags.upgrade && item.rel === 'factory/config.json') {
         const migrated = migrateConfig(existing);
         if (migrated.text !== existing) {
-          backups.set(item.abs, existing);
+          save(item.abs, item.rel);
           fs.writeFileSync(item.abs, migrated.text);
           report.updated.push(item.rel);
         } else report.kept.push(item.rel);
@@ -204,7 +213,7 @@ export async function init({ flags, io }) {
     }
   } catch (e) {
     for (const f of created.reverse()) fs.rmSync(f, { force: true });
-    for (const [f, content] of backups) fs.writeFileSync(f, content);
+    for (const { path: f, bytes } of [...backups.values()].reverse()) fs.writeFileSync(f, bytes); // the original bytes
     throw new LockinError(`init failed and was rolled back: ${e.message}`, 'E_INIT');
   }
   const show = (label, list) => { if (list.length) io.out(`${label} (${list.length}): ${list.filter((r) => !r.startsWith('factory/tool/')).join(', ')}${list.some((r) => r.startsWith('factory/tool/')) ? ' + factory/tool/**' : ''}`); };
@@ -290,24 +299,38 @@ function declaredPath(root, given) {
  */
 function lookupHops(root, given) {
   const win = process.platform === 'win32';
-  const spelled = win ? path.relative(root, path.resolve(root, given)) : String(given);
-  const parts = spelled.split(win ? /[\\/]/ : /\//);
-  let cur = path.isAbsolute(spelled) ? path.parse(spelled).root : root;
+  const sep = win ? /[\\/]/ : /\//;
+  const split = (p) => String(p).split(sep).filter((s) => s && s !== '.');
+  const spelled = win ? path.resolve(root, given) : (String(given).startsWith('/') ? String(given) : `${root}/${given}`);
+  // The lookup as the kernel does it: a queue of pending components; a link's target is put back on the
+  // queue (so links inside it are met one by one), with one link budget for the whole lookup.
+  let cur = path.parse(spelled).root;
+  let pending = split(spelled.slice(cur.length));
   const hops = [];
-  for (let i = 0; i < parts.length; i++) {
-    const c = parts[i];
-    if (!c || c === '.') continue;
-    if (c === '..') { cur = path.dirname(cur); continue; }
-    cur = path.join(cur, c);
-    for (let n = 0; n < 40; n++) {
-      let st = null;
-      try { st = fs.lstatSync(cur); } catch { /* missing: nothing more to follow */ }
-      if (!st || !st.isSymbolicLink()) break;
-      cur = path.resolve(path.dirname(cur), fs.readlinkSync(cur));
-      hops.push(path.join(cur, ...parts.slice(i + 1).filter((s) => s && s !== '.')));
+  // A spelling of the same file is recorded only when no `..` is still pending: its folders are then the
+  // ones the file is really under (a `..` not yet applied would make that spelling name another place).
+  const note = () => { if (!pending.includes('..')) hops.push(path.join(cur, ...pending)); };
+  note();
+  let links = 0;
+  while (pending.length) {
+    const c = pending.shift();
+    if (c === '..') { cur = path.dirname(cur); note(); continue; }
+    const next = path.join(cur, c);
+    let st = null;
+    try { st = fs.lstatSync(next); } catch { /* missing: the rest is only spelling */ }
+    if (st && st.isSymbolicLink()) {
+      if (++links > 40) break;
+      const target = fs.readlinkSync(next);
+      if (path.isAbsolute(target)) {
+        cur = path.parse(target).root;
+        pending = [...split(target.slice(cur.length)), ...pending];
+      } else pending = [...split(target), ...pending];
+      note();
+      continue;
     }
+    cur = next;
+    note();
   }
-  hops.push(cur);
   return hops;
 }
 
