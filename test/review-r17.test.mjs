@@ -79,7 +79,7 @@ test('R17-5: Grep search text is not a path; a Glob pattern resolves against its
 });
 
 test('R17-6: the README does not promise to repair a guard entry it no longer recognizes', () => {
-  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const readme = fs.readFileSync(new URL('../docs/REFERENCE.md', import.meta.url), 'utf8');
   assert.doesNotMatch(readme, /and `hooks install` repairs it/);
   assert.match(readme, /remove an obsolete entry yourself/);
 });

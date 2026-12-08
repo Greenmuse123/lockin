@@ -21,6 +21,9 @@
     "test": "node --test",
     "check": "node bin/lockin.mjs check"
   },
-  "keywords": ["ai", "agents", "claude-code", "codex", "verification", "tdd", "icm", "skills"],
+  "keywords": ["ai", "agents", "coding-agents", "claude-code", "codex", "gemini-cli", "agents-md", "software-factory", "verification", "tdd", "icm", "skills"],
+  "repository": { "type": "git", "url": "git+https://github.com/Greenmuse123/lockin.git" },
+  "homepage": "https://github.com/Greenmuse123/lockin#readme",
+  "bugs": "https://github.com/Greenmuse123/lockin/issues",
   "license": "MIT"
 }

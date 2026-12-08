@@ -44,7 +44,7 @@ test('R97-2: a literal control character in a code span is never read as a marku
 });
 
 test('R97-3: the README describes code-span edges as joining, and the marks as read both ways', () => {
-  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const readme = fs.readFileSync(new URL('../docs/REFERENCE.md', import.meta.url), 'utf8');
   assert.match(readme, /code-span content joins its neighbors as written/);
   assert.doesNotMatch(readme, /code-span edges that could join or split/);
   assert.equal(placeholders(`- Use mark${BT}TO${BT}DO later`).length, 0);

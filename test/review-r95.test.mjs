@@ -44,7 +44,7 @@ test('R95-2: markup that could join a placeholder is refused by design (fail clo
   assert.equal(placeholders('- [ ] Return TO_DO unchanged.').length, 0, 'an underscore inside a word is literal');
   assert.equal(placeholders('- TODO_COUNT stays at zero').length, 0);
   assert.equal(placeholders(`- glob ${BT}TO*DO.txt${BT} as written`).length, 0);
-  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const readme = fs.readFileSync(new URL('../docs/REFERENCE.md', import.meta.url), 'utf8');
   assert.match(readme, /fail closed/i);
 });
 

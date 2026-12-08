@@ -63,6 +63,6 @@ test('R83-5: the retro accepts "none" in any case with an optional period, and s
   }
   const bad = await retroGate('none\n\n ');
   assert.match(bad.err, /exactly "none" \(any case, optional period\)/);
-  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const readme = fs.readFileSync(new URL('../docs/REFERENCE.md', import.meta.url), 'utf8');
   assert.match(readme, /exactly `none` \(any case, optional period\)/);
 });

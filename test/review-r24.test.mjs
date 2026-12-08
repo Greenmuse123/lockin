@@ -81,7 +81,7 @@ test('R24-7: only exit statuses 1 to 255 count as failures', () => {
 });
 
 test('R24-8: the README places the holdout commitment at the 03 gate, not before any code', () => {
-  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  const readme = fs.readFileSync(path.join(ROOT, 'docs', 'REFERENCE.md'), 'utf8');
   assert.doesNotMatch(readme, /before any code exists/);
   assert.match(readme, /before the run can advance to 04-build/);
 });

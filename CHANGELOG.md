@@ -10,6 +10,7 @@ First public release.
 - `learn` and self-tested checks; the retro gate maps every correction to a check (prose capped).
 - Guard hook for Claude Code; git pre-commit hook; Claude Code plugin; 5 Agent Skills.
 - Non-destructive `init` with rollback, `--upgrade`, and `--ci` (a workflow that runs every check).
+- README rebuilt as a front door (hero, a demo replayed from the recorded example, quickstart first); the full rules moved to `docs/REFERENCE.md`, and a test keeps every local link and image resolving.
 - Drift detection: a passed stage's artifacts are hashed; edits block until restored or `rewind <stage>`.
 - The 05 gate requires a verifier dispatch after the latest proof whose `LOCKIN_VERDICT` output line matches `verdict.json` (`requireDispatchedVerifier`).
 - Evidence is scoped by `rewind`: old proofs, dispatches, RED/GREEN records, and approvals stop counting.

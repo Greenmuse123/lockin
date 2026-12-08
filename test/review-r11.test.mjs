@@ -116,7 +116,7 @@ test('R11-6: an absolute spelling of a skipped stage folder is skipped too', asy
 test('R11-7/8: the docs claim no more than the code does', () => {
   const changelog = fs.readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
   assert.doesNotMatch(changelog, /any file size/);
-  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const readme = fs.readFileSync(new URL('../docs/REFERENCE.md', import.meta.url), 'utf8');
   assert.doesNotMatch(readme, /drift blocks every command until/);
   assert.match(readme, /`status` still reports it/);
 });

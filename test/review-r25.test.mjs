@@ -68,7 +68,7 @@ test('R25-5: a drive-rooted nested path uses the child working directory drive',
 });
 
 test('R25-7: the README limits the holdout hash to file paths and bytes', () => {
-  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  const readme = fs.readFileSync(path.join(ROOT, 'docs', 'REFERENCE.md'), 'utf8');
   assert.match(readme, /change a file's path or bytes in the folder/);
   assert.match(readme, /empty folders and file modes are not part of the hash/);
 });

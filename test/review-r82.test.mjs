@@ -54,7 +54,7 @@ test('R82-4: the paragraph diagnostic says continuation lines may be indented', 
 });
 
 test('R82-5: the README states that approval normalizes CRLF to LF', () => {
-  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const readme = fs.readFileSync(new URL('../docs/REFERENCE.md', import.meta.url), 'utf8');
   assert.match(readme, /CRLF reads as LF, so a Windows checkout keeps the approval/);
   assert.doesNotMatch(readme, /this exact file \(editing it afterward voids the approval\)/);
 });

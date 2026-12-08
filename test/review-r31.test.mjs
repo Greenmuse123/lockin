@@ -95,8 +95,8 @@ test('R31-4: the whole single-adapter verifier prompt and the docs say independe
   const passages = [
     ['skills/lockin-prove/SKILL.md', /dispatch verifier` on a different model/, /with `independence` off, a single adapter, it may be the same model/],
     ['skills/lockin/SKILL.md', /quick-lane run/, /the verifier \(independent unless `independence` is off\)/],
-    ['README.md', /^\| \*\*05-prove\*\*/, /differs from the builder's\*\* \(unless `independence` is off/],
-    ['README.md', /^It skips 01-grill/, /the verifier \(independent unless `independence` is off\)/],
+    ['docs/REFERENCE.md', /^\| \*\*05-prove\*\*/, /differs from the builder's\*\* \(unless `independence` is off/],
+    ['docs/REFERENCE.md', /^It skips 01-grill/, /the verifier \(independent unless `independence` is off\)/],
   ];
   for (const [f, where, says] of passages) {
     const found = line(f, where);
