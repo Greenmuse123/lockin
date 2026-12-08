@@ -822,17 +822,17 @@ export function listItems(text) {
 export const PLACEHOLDER = /\b(TBD|TODO|FIXME|XXX)\b|\bOPEN:/;
 
 /**
- * Two readings of a line for the placeholder check, which is deliberately fail-closed: whether a mark is
- * rendered depends on delimiter pairing, so each mark that might be emphasis or link syntax is read both as
- * nothing (joined: "T**BD**", "T`BD`", "[OPEN](d.md):" read TBD and OPEN:) and as a word boundary (split:
- * "Status*_TODO_" reads Status TODO). A placeholder in either reading is refused; an identifier that markup
- * could join into a placeholder (TO_`DO`) is reworded by its author. Both readings come from one inlineScan
+ * A line marked for the placeholder check, which is deliberately fail-closed: whether a mark is rendered
+ * depends on delimiter pairing, so each mark that might be emphasis or link syntax becomes MARK, and
+ * MARKED_PLACEHOLDER reads every mark independently as nothing ("T**BD**", "T`BD`", "[OPEN](d.md):" read
+ * TBD and OPEN:) or as a word boundary ("Status*_TODO_", "Status*[OPEN](u):"). An identifier that markup
+ * could join into a placeholder (TO_`DO`) is reworded by its author. The line comes from one inlineScan
  * pass: link destinations are dropped, code-span and escaped characters stay literal. The marks are plain
  * asterisks, the brackets of a recognized link, and an underscore run unless it sits
  * between two word characters (CommonMark never opens or closes underscore emphasis inside a word, so
  * "TODO_COUNT" stays one word). Characters are compared as whole code points.
  */
-const markupReadings = (s) => {
+const markedLine = (s) => {
   const { out, kinds } = visibleScan(s);
   const at = (j) => { // the whole character starting at, or (back = true) ending at, index j
     if (j < 0 || j >= out.length) return null;
@@ -840,31 +840,35 @@ const markupReadings = (s) => {
     return { ch: String.fromCodePoint(out.codePointAt(lo)), kind: kinds[lo] };
   };
   const word = (c) => c !== null && c.kind === 'p' && /^[\p{L}\p{N}]$/u.test(c.ch);
-  let joined = '';
-  let split = '';
-  const mark = () => { split += ' '; };
+  let m = ''; // the visible line with each possible mark as MARK
   for (let i = 0; i < out.length; i++) {
     const k = kinds[i];
-    if (k === 'e') { joined += out[i + 1]; split += out[i + 1]; i++; continue; } // "\:" shows ":"
-    if (k === 'l' || (k === 'p' && out[i] === '*')) { mark(); continue; }
+    if (k === 'e') { m += out[i + 1]; i++; continue; } // "\:" shows ":"
+    if (k === 'l' || (k === 'p' && out[i] === '*')) { m += MARK; continue; }
     if (k === 'p' && out[i] === '_') {
       let j = i;
       while (j < out.length && kinds[j] === 'p' && out[j] === '_') j++;
-      if (word(at(i - 1)) && word(at(j))) { joined += out.slice(i, j); split += out.slice(i, j); } // inside a word: literal
-      else mark();
+      m += word(at(i - 1)) && word(at(j)) ? out.slice(i, j) : MARK; // inside a word: literal
       i = j - 1;
       continue;
     }
-    joined += out[i];
-    split += out[i];
+    m += out[i];
   }
-  return [joined, split];
+  return m;
 };
+const MARK = '\u0006';
+const W = '[\\p{L}\\p{N}_]';
+const spread = (w) => [...w].join(`${MARK}*`); // a mark between two letters may show nothing
+/**
+ * A placeholder in the marked line, each mark read independently as nothing or as a word boundary: marks may
+ * sit inside the word, and a mark beside it is not a word character, so it can supply the boundary.
+ */
+const MARKED_PLACEHOLDER = new RegExp(`(?<!${W})(?:${['TBD', 'TODO', 'FIXME', 'XXX'].map(spread).join('|')})(?!${W})|(?<!${W})${spread('OPEN:')}`, 'u');
 
 export function placeholders(text) {
   const { code, delims, indented } = headings(String(text)); // code is literal: only the raw check applies there
   return splitLines(text)
     .map((line, i) => ({ line: i + 1, text: line, literal: code.has(i) || delims.has(i) || indented.has(i) }))
-    .filter((l) => PLACEHOLDER.test(l.text) || (!l.literal && markupReadings(l.text).some((r) => PLACEHOLDER.test(r))))
+    .filter((l) => PLACEHOLDER.test(l.text) || (!l.literal && MARKED_PLACEHOLDER.test(markedLine(l.text))))
     .map(({ line, text: t }) => ({ line, text: t }));
 }
