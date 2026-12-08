@@ -262,6 +262,17 @@ export function openRun(root, requested) {
     evidence(stageId) {
       return evidenceOf(this.events, stageId);
     },
+    /**
+     * A guard for run.log: refuses the append if another command wrote to the ledger since this one read
+     * it (a rewind, a prove, an approval), so what was validated is still what the ledger says.
+     */
+    unchanged(what) {
+      const want = this.events.length ? this.events[this.events.length - 1].hash : null;
+      return (events) => {
+        const have = events.length ? events[events.length - 1].hash : null;
+        if (have !== want) throw new LockinError(`the run's ledger changed while ${what} ran (another lockin command wrote to it, a rewind perhaps); nothing was recorded`, 'E_STAGE', `run ${what} again`);
+      };
+    },
     log(event, guard = null) {
       const rec = appendEvent(ledgerFile, { run: id, ...event }, guard);
       this.events.push(rec);
@@ -387,12 +398,20 @@ export function evidenceOf(events, stageId) {
  * The proof a 05-prove pass approved: the one its pass names, or (passes from before they named it) the
  * latest proof before the pass. superseded: a prove started after that proof (its result may be pending).
  */
-export function passedProof(evidence) {
+export function passedProof(evidence, verdictProof = null) {
   const at = evidence.findLastIndex((e) => e.type === 'gate_pass' && e.stage === '05-prove');
-  if (at < 0) return { pass: null, proof: null, superseded: false };
+  if (at < 0) return { pass: null, proof: null, superseded: false, unknown: false };
   const pass = evidence[at];
   const latest = latestProof(evidence);
-  if (!pass.proof) return { pass, proof: latestProof(evidence.slice(0, at)).proof, superseded: false };
-  const proof = evidence.slice(0, at).find((e) => e.type === 'proof' && e.hash === pass.proof) || null;
-  return { pass, proof, superseded: latest.incomplete || !latest.proof || latest.proof.hash !== pass.proof };
+  // A pass from before passes named their proof approved the proof its verdict.json names (that file is
+  // covered by the pass's artifact hash). Without one in the ledger, what was approved is not known.
+  const named = pass.proof || (typeof verdictProof === 'string' ? verdictProof : null);
+  const proof = named ? evidence.slice(0, at).find((e) => e.type === 'proof' && e.hash === named) || null : null;
+  if (!proof) return { pass, proof: null, superseded: false, unknown: true };
+  return { pass, proof, superseded: latest.incomplete || !latest.proof || latest.proof.hash !== proof.hash, unknown: false };
+}
+
+/** The proof hash the run's 05-prove/verdict.json names, or null. */
+export function verdictProof(run) {
+  try { const v = JSON.parse(fs.readFileSync(path.join(run.dir, '05-prove', 'verdict.json'), 'utf8')); return typeof v.proof === 'string' ? v.proof : null; } catch { return null; }
 }

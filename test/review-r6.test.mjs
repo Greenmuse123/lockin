@@ -183,7 +183,10 @@ test('R6-7: the manifest requirement follows the 05 pass in effect', async () =>
   assert.doesNotMatch((await cli(dir, ['check'])).out, /not-yet\.json/);
   // A legacy proof (no manifest) of this very tree is not a check failure: a PR URL still ships it, and
   // a commit SHA gets the recovery message from gate 06.
-  appendEvent(ledger, { run: id, type: 'proof', ok: true, fingerprint: proof.fingerprint });
+  // (Its verdict names it: a pass from before passes named their proof approved the proof its verdict names.)
+  const legacy = appendEvent(ledger, { run: id, type: 'proof', ok: true, fingerprint: proof.fingerprint });
+  const vf = path.join(dir, rd, '05-prove', 'verdict.json');
+  fs.writeFileSync(vf, JSON.stringify({ ...JSON.parse(fs.readFileSync(vf, 'utf8')), proof: legacy.hash }));
   appendEvent(ledger, { run: id, type: 'gate_pass', stage: '05-prove' });
   assert.equal((await cli(dir, ['check'])).code, 0);
   assert.match((await cli(dir, ['status'])).out, /predates sealed manifests.*rewind 05-prove/);

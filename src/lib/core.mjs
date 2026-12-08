@@ -217,18 +217,40 @@ function scalar(v) {
 export function headings(markdown) {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
   const out = [];
-  let fence = null; // { mark, indent }: indent is the column the fence opened at (after any list markers)
+  // list: the content column of the list item the scan is in (null outside lists). A fence remembers the
+  // column it is contained at (base): its lines and closer are read from there, and a non-blank line
+  // indented less ends the list item and the fence with it, and is then read again outside them.
+  let list = null;
+  let fence = null; // { mark, base }
+  const lead = (s) => s.match(/^ */)[0].length;
   for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/^[ \t]+/, (w) => w.replace(/\t/g, '    '));
+    const blank = line.trim() === '';
     if (fence) {
-      const close = lines[i].match(/^( *)(`{3,}|~{3,})[ \t]*$/);
-      if (close && close[2][0] === fence.mark[0] && close[2].length >= fence.mark.length && close[1].length <= fence.indent + 3) fence = null;
-      continue;
+      if (!blank && fence.base > 0 && lead(line) < fence.base) {
+        fence = null;
+        list = null;
+      } else {
+        const close = line.slice(fence.base).match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+        if (close && close[1][0] === fence.mark[0] && close[1].length >= fence.mark.length) fence = null;
+        continue;
+      }
     }
-    // An opener may follow list markers ("- ```sh"); a backtick opener has no backtick after it anywhere
-    // on the physical line (that is inline code).
-    const open = lines[i].match(/^((?: {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)*)( {0,3})(`{3,}|~{3,})([\s\S]*)$/);
-    if (open && (open[3][0] === '~' || !open[4].includes('`'))) {
-      fence = { mark: open[3], indent: open[1].replace(/\t/g, '    ').length };
+    let base = 0;
+    let rest = line;
+    if (list !== null && !blank) {
+      if (lead(line) >= list) { base = list; rest = line.slice(list); } else list = null;
+    }
+    // List markers open (nested) items: "- ```sh" opens a fence inside one.
+    for (let m; (m = rest.match(/^( {0,3})([-*+]|\d{1,9}[.)])( {1,4}|$)/)); ) {
+      base += m[0].length;
+      rest = rest.slice(m[0].length);
+      list = base;
+    }
+    // A backtick opener has no backtick after it anywhere on the physical line (that is inline code).
+    const open = rest.match(/^ {0,3}(`{3,}|~{3,})([\s\S]*)$/);
+    if (open && (open[1][0] === '~' || !open[2].includes('`'))) {
+      fence = { mark: open[1], base };
       continue;
     }
     const h = lines[i].match(/^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/);

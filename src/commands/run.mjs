@@ -147,6 +147,7 @@ export async function gate({ flags, io }) {
   const { root, cfg, run } = setup(flags, io);
   if (!run.stage) { io.out(`run ${run.id} is done`); return 0; }
   const stage = run.stage;
+  const validated = artifactHash(run, stage); // what the gate is about to judge
   const result = await validateStage(root, cfg, run, { env: io.env, isTTY: io.isTTY });
   if (!result.ok) {
     run.log({ type: 'gate_fail', stage: stage.id, failures: result.failures.length });
@@ -158,7 +159,8 @@ export async function gate({ flags, io }) {
     io.out('verify commands locked by this gate (they will run with your privileges):');
     for (const c of result.info.commands) io.out(`  ${c}`);
   }
-  if (stage.human && !approvalFor(run, stage)) {
+  const approval = stage.human ? approvalFor(run, stage) : null;
+  if (stage.human && (!approval || (approval.proof && approval.proof !== result.info.proof))) {
     io.out(`gate ${stage.id}: PASS, waiting for human approval.`);
     io.out(`  a human runs, in their own terminal: ${CLI} approve`);
     return 3;
@@ -170,11 +172,16 @@ export async function gate({ flags, io }) {
   if (result.info.proof) extra.proof = result.info.proof;
   // Checked under the ledger lock: a prove that started (or finished) since validation means the pass
   // would name a proof that is no longer the latest one.
-  const guard = result.info.proof ? (events) => {
-    const now = latestProof(evidenceOf(events, '05-prove'));
-    if (now.incomplete || !now.proof || now.proof.hash !== result.info.proof) throw new LockinError('a prove started while this gate ran; the pass would approve a proof that is no longer the latest', 'E_STAGE', `wait for it to finish, then ${CLI} gate again`);
-  } : null;
-  run.log({ type: 'gate_pass', stage: stage.id, artifactHash: artifactHash(run, stage), hashFormat: HASH_FORMAT, ...extra }, guard);
+  const fresh = run.unchanged(`${CLI} gate`);
+  const guard = (events) => {
+    if (result.info.proof) {
+      const now = latestProof(evidenceOf(events, '05-prove'));
+      if (now.incomplete || !now.proof || now.proof.hash !== result.info.proof) throw new LockinError('a prove started while this gate ran; the pass would approve a proof that is no longer the latest', 'E_STAGE', `wait for it to finish, then ${CLI} gate again`);
+    }
+    fresh(events); // a rewind (or any other write) since this gate read the ledger voids what it validated
+    if (artifactHash(run, stage) !== validated) throw new LockinError(`the ${stage.id} artifacts changed while the gate checked them; nothing was recorded`, 'E_STAGE', `${CLI} gate again`);
+  };
+  run.log({ type: 'gate_pass', stage: stage.id, artifactHash: validated, hashFormat: HASH_FORMAT, ...extra }, guard);
   if (result.info.shipped) io.out(`shipped: ${result.info.shipped} (${result.info.shipVerified ? 'commit verified against the proof' : 'pull request URL, NOT verified offline'})`);
   const next = run.stages[run.stages.indexOf(stage) + 1];
   io.out(`gate ${stage.id}: PASS`);
@@ -186,6 +193,7 @@ export async function approve({ flags, io }) {
   const { root, cfg, run } = setup(flags, io);
   const stage = run.stage;
   if (!stage || !stage.human) throw new LockinError(`stage ${run.stageId} has no human approval step`, 'E_STAGE');
+  const validated = artifactHash(run, stage); // what the human is shown and signs, fixed before validation
   const result = await validateStage(root, cfg, run, { env: io.env, isTTY: io.isTTY });
   if (!result.ok) throw new LockinError(`gate ${stage.id} does not pass yet; nothing to approve`, 'E_GATE', `${CLI} gate`);
   let mode;
@@ -201,7 +209,11 @@ export async function approve({ flags, io }) {
       'run it yourself in a terminal (scripted pipelines may set LOCKIN_APPROVE_NONINTERACTIVE=1; it is logged)');
   }
   const by = flags.by || io.env.LOCKIN_APPROVER || io.env.USER || io.env.USERNAME || 'unknown';
-  run.log({ type: 'approve', stage: stage.id, artifactHash: artifactHash(run, stage), hashFormat: HASH_FORMAT, by, mode });
+  const fresh = run.unchanged(`${CLI} approve`);
+  run.log({ type: 'approve', stage: stage.id, artifactHash: validated, hashFormat: HASH_FORMAT, by, mode, ...(result.info.proof ? { proof: result.info.proof } : {}) }, (events) => {
+    fresh(events);
+    if (artifactHash(run, stage) !== validated) throw new LockinError(`the ${stage.id} artifacts changed while approval was pending; nothing was approved`, 'E_STAGE', `review them again, then ${CLI} approve`);
+  });
   io.out(`approved ${stage.id} by ${by} (${mode}). Now: ${CLI} gate`);
   return 0;
 }
@@ -259,7 +271,9 @@ export async function prove({ flags, io }) {
   // its ledger append failed) leaves no proof that counts, and overlapping attempts can't stand in for each
   // other.
   const attempt = crypto.randomBytes(8).toString('hex');
-  run.log({ type: 'proof_started', attempt });
+  // Only against the ledger the slice plan was read from: a rewind in between would let this attempt
+  // count for a plan it never ran.
+  run.log({ type: 'proof_started', attempt }, run.unchanged(`${CLI} prove`));
   // Anything that stops the attempt (a tree the proof cannot cover, a slice program that is gone, a refused
   // manifest write) becomes its failed result, with the slice results so far. Logging that result is outside
   // this conversion: an error while appending it propagates and is never followed by a second result.
