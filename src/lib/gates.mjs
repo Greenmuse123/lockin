@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { insideRoot, listItems, listLines, placeholders, readJson, readText, section, sectionCount, sha256 } from './core.mjs';
-import { builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, readManifest, recordedHashMatches } from './factory.mjs';
+import { builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
 import { checkFiles, loadCheck, runAllChecks, selfTest } from './checks.mjs';
@@ -280,6 +280,7 @@ const VALIDATORS = {
     const proof = attempt.proof;
     if (!proof) return fail('no proof recorded since this stage opened (lockin prove)');
     if (!proof.ok) fail('latest proof failed; fix and re-run lockin prove');
+    ctx.info.proof = proof.hash; // the pass names what it approved
     const hidden = committedHoldout(run);
     if (!hidden && cfg.holdout) fail('config "holdout" is on, but this run committed no hidden scenarios at 03-slice; rewind 03-slice so the gate commits to them, then build and prove again');
     if (hidden && hidden.format !== HOLDOUT_FORMAT) fail('the hidden-scenario commitment of this run predates exact-byte hashing; rewind 03-slice to commit to them again, then prove again');
@@ -329,7 +330,9 @@ const VALIDATORS = {
     const md = readText(artifactPath(run, '06-ship', 'ship.md'));
     if (md === null) return fail('06-ship/ship.md missing');
     noPlaceholders(md, 'ship.md', fail);
-    const proof = latestProof(run.evidence('05-prove')).proof;
+    const passed = passedProof(run.evidence('05-prove'));
+    if (passed.superseded) return fail('a prove ran after 05-prove passed; ship only what was approved (lockin rewind 05-prove to approve the newer proof)');
+    const proof = passed.proof;
     if (!proof || !proof.ok) return fail('no passing proof in this run');
     let now = null;
     try { now = treeFingerprint(root, cfg.fingerprintExclude); } catch (e) { return fail(e.fix ? `${e.message} (${e.fix})` : e.message); }

@@ -260,12 +260,10 @@ export function openRun(root, requested) {
     stageDir: stage ? path.join(dir, stage.id) : null,
     /** Events that still count as evidence for a stage: those after the latest rewind that reopened it. */
     evidence(stageId) {
-      let from = 0;
-      this.events.forEach((e, i) => { if (e.type === 'rewind' && e.to <= stageId) from = i + 1; });
-      return this.events.slice(from);
+      return evidenceOf(this.events, stageId);
     },
-    log(event) {
-      const rec = appendEvent(ledgerFile, { run: id, ...event });
+    log(event, guard = null) {
+      const rec = appendEvent(ledgerFile, { run: id, ...event }, guard);
       this.events.push(rec);
       return rec;
     },
@@ -367,12 +365,34 @@ export function stageById(id) {
  */
 export function latestProof(evidence) {
   const start = evidence.filter((e) => e.type === 'proof_started').pop();
-  const proofs = evidence.filter((e) => e.type === 'proof');
-  if (!start) return { proof: proofs.pop() || null, incomplete: false };
-  if (start.attempt) {
-    const proof = proofs.filter((p) => p.attempt === start.attempt).pop() || null;
+  if (start && start.attempt) {
+    const proof = evidence.filter((p) => p.type === 'proof' && p.attempt === start.attempt).pop() || null;
     return { proof, incomplete: !proof };
   }
-  const last = evidence.filter((e) => e.type === 'proof' || e.type === 'proof_started').pop();
+  // Ledgers from before attempt ids: event order decides. A result that carries an attempt id counts only
+  // with its own start in the evidence (an attempt started before a rewind is not evidence after it).
+  const last = evidence.filter((e) => (e.type === 'proof' || e.type === 'proof_started') && !e.attempt).pop();
+  if (!last) return { proof: null, incomplete: false };
   return last.type === 'proof' ? { proof: last, incomplete: false } : { proof: null, incomplete: true };
+}
+
+/** Events that still count as evidence for a stage: those after the latest rewind that reopened it. */
+export function evidenceOf(events, stageId) {
+  let from = 0;
+  events.forEach((e, i) => { if (e.type === 'rewind' && e.to <= stageId) from = i + 1; });
+  return events.slice(from);
+}
+
+/**
+ * The proof a 05-prove pass approved: the one its pass names, or (passes from before they named it) the
+ * latest proof before the pass. superseded: a prove started after that proof (its result may be pending).
+ */
+export function passedProof(evidence) {
+  const at = evidence.findLastIndex((e) => e.type === 'gate_pass' && e.stage === '05-prove');
+  if (at < 0) return { pass: null, proof: null, superseded: false };
+  const pass = evidence[at];
+  const latest = latestProof(evidence);
+  if (!pass.proof) return { pass, proof: latestProof(evidence.slice(0, at)).proof, superseded: false };
+  const proof = evidence.slice(0, at).find((e) => e.type === 'proof' && e.hash === pass.proof) || null;
+  return { pass, proof, superseded: latest.incomplete || !latest.proof || latest.proof.hash !== pass.proof };
 }

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { LockinError, findRoot, requireRoot, sha256, writeText } from '../lib/core.mjs';
-import { HASH_FORMAT, STAGES, assertNoDrift, createRun, latestProof, listRuns, loadConfig, manifestFile, openRun, stageById, stagesFor } from '../lib/factory.mjs';
+import { HASH_FORMAT, STAGES, assertNoDrift, createRun, evidenceOf, latestProof, listRuns, loadConfig, manifestFile, openRun, stageById, stagesFor } from '../lib/factory.mjs';
 import { readLedger } from '../lib/ledger.mjs';
 import {
   approvalFor, artifactHash, isRed, lockedSlices, orderSlices, runSliceVerify, validateStage,
@@ -167,7 +167,14 @@ export async function gate({ flags, io }) {
   if (result.info.slicesHash) extra.slicesHash = result.info.slicesHash;
   if (result.info.holdoutHash) Object.assign(extra, { holdoutHash: result.info.holdoutHash, holdoutCount: result.info.holdoutCount, holdoutFormat: result.info.holdoutFormat });
   if (result.info.shipped) Object.assign(extra, { shipped: result.info.shipped, shipVerified: result.info.shipVerified });
-  run.log({ type: 'gate_pass', stage: stage.id, artifactHash: artifactHash(run, stage), hashFormat: HASH_FORMAT, ...extra });
+  if (result.info.proof) extra.proof = result.info.proof;
+  // Checked under the ledger lock: a prove that started (or finished) since validation means the pass
+  // would name a proof that is no longer the latest one.
+  const guard = result.info.proof ? (events) => {
+    const now = latestProof(evidenceOf(events, '05-prove'));
+    if (now.incomplete || !now.proof || now.proof.hash !== result.info.proof) throw new LockinError('a prove started while this gate ran; the pass would approve a proof that is no longer the latest', 'E_STAGE', `wait for it to finish, then ${CLI} gate again`);
+  } : null;
+  run.log({ type: 'gate_pass', stage: stage.id, artifactHash: artifactHash(run, stage), hashFormat: HASH_FORMAT, ...extra }, guard);
   if (result.info.shipped) io.out(`shipped: ${result.info.shipped} (${result.info.shipVerified ? 'commit verified against the proof' : 'pull request URL, NOT verified offline'})`);
   const next = run.stages[run.stages.indexOf(stage) + 1];
   io.out(`gate ${stage.id}: PASS`);
@@ -262,8 +269,8 @@ export async function prove({ flags, io }) {
     const before = treeFingerprint(root, cfg.fingerprintExclude, { gitIds });
     for (const s of orderSlices(locked.slices)) {
       const r = await runSliceVerify(root, cfg, s);
-      printResults(io, `slice ${s.id}`, r);
       summary.push({ slice: s.id, ok: r.ok, results: r.results.map((x) => ({ argv: x.argv, code: x.code, stdout: x.stdout, stderr: x.stderr })) });
+      printResults(io, `slice ${s.id}`, r);
       ok = ok && r.ok;
     }
     // Hidden scenarios committed at 03-slice: run against the same candidate, reported as pass/fail only, so

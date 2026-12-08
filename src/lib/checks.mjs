@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { FACTORY_DIR, insideRoot, parseFrontMatter, readText, sha256, writeText } from './core.mjs';
 import { readLedger, verifyChain } from './ledger.mjs';
-import { STAGES, factoryPath, latestProof, ledgerStartProblem, listRuns, openRun, readCurrent, readManifest, runsDir } from './factory.mjs';
+import { STAGES, factoryPath, ledgerStartProblem, passedProof, listRuns, openRun, readCurrent, readManifest, runsDir } from './factory.mjs';
 
 export const STUB_MARKER = 'LOCKIN_STUB';
 /**
@@ -107,8 +107,10 @@ export function builtinChecks(cfg) {
             // Only the 05 pass still in effect (after the latest rewind that reopened 05) counts, with
             // the proof it passed on.
             const ev = run.evidence('05-prove');
-            const passAt = ev.findLastIndex((e) => e.type === 'gate_pass' && e.stage === '05-prove');
-            const proof = passAt < 0 ? null : latestProof(ev.slice(0, passAt)).proof;
+            const passed = passedProof(ev);
+            const proof = passed.proof;
+            if (passed.pass && passed.pass.proof && !proof) drifted.push(`${id}: the proof 05-prove passed on (${passed.pass.proof}) is not in the ledger`);
+            if (passed.superseded) drifted.push(`${id}: a prove ran after 05-prove passed (lockin rewind 05-prove)`);
             // A proof from before sealed manifests has nothing to check here; 06 explains its options.
             if (proof && proof.manifest) {
               const text = readManifest(run, proof.manifest); // a linked manifest is refused

@@ -84,10 +84,11 @@ function withLock(file, fn) {
   }
 }
 
-export function appendEvent(file, event) {
+export function appendEvent(file, event, guard = null) {
   // Read, hash and append as one step: two processes must never chain onto the same predecessor.
   return withLock(file, () => {
     const events = assertChain(file);
+    if (guard) guard(events); // a precondition checked against the ledger as it is under the lock; throws to refuse
     const prev = events.length ? events[events.length - 1].hash : GENESIS;
     const body = { ...event, ts: event.ts ?? new Date().toISOString(), prev };
     const record = { ...body, hash: hashEvent(prev, body) };

@@ -217,14 +217,20 @@ function scalar(v) {
 export function headings(markdown) {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
   const out = [];
-  let fence = null;
+  let fence = null; // { mark, indent }: indent is the column the fence opened at (after any list markers)
   for (let i = 0; i < lines.length; i++) {
-    const open = lines[i].match(/^ {0,3}(`{3,}(?!.*`)|~{3,})/); // a backtick opener has no backtick after it (that is inline code)
     if (fence) {
-      if (open && open[1][0] === fence[0] && open[1].length >= fence.length && /^ {0,3}(`+|~+)\s*$/.test(lines[i])) fence = null;
+      const close = lines[i].match(/^( *)(`{3,}|~{3,})[ \t]*$/);
+      if (close && close[2][0] === fence.mark[0] && close[2].length >= fence.mark.length && close[1].length <= fence.indent + 3) fence = null;
       continue;
     }
-    if (open) { fence = open[1]; continue; }
+    // An opener may follow list markers ("- ```sh"); a backtick opener has no backtick after it anywhere
+    // on the physical line (that is inline code).
+    const open = lines[i].match(/^((?: {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)*)( {0,3})(`{3,}|~{3,})([\s\S]*)$/);
+    if (open && (open[3][0] === '~' || !open[4].includes('`'))) {
+      fence = { mark: open[3], indent: open[1].replace(/\t/g, '    ').length };
+      continue;
+    }
     const h = lines[i].match(/^ {0,3}(#{1,2})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/);
     if (h) out.push({ level: h[1].length, name: (h[2] || '').trim(), line: i });
   }
