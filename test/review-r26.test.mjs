@@ -68,7 +68,8 @@ test('R26-4: a nested -WorkingDirectory keeps `..` for the file system on POSIX'
 test('R26-5: the verifier stops at its verdict; the orchestrator gates after dispatch', () => {
   const skill = fs.readFileSync(path.join(ROOT, 'skills', 'lockin-prove', 'SKILL.md'), 'utf8');
   assert.doesNotMatch(skill, /7\. Gate\. When it passes/);
-  assert.match(skill, /the gate cannot pass from inside your session/);
+  assert.match(skill, /Do not run the gate: lockin records your dispatch only after you return/);
+  assert.doesNotMatch(skill, /the gate cannot pass from inside your session/); // not true with requireDispatchedVerifier off (R35-5)
   assert.match(skill, /after `dispatch verifier` returns, runs `gate`/);
 });
 

@@ -26,7 +26,7 @@ test('R34-1: a PATH entry with `..` after a link finds the program the kernel la
   const env = { ...process.env, PATH: `toolchain/../bin:${process.env.PATH}` };
   const r = await runArgv(['adapter'], { cwd: root, env });
   assert.equal(r.stdout.trim(), 'from-the-link');
-  assert.equal(fs.realpathSync(resolveCommand('adapter', env, root)), fs.realpathSync(path.join(ext, 'bin', 'adapter')), 'doctor reports the same file');
+  assert.equal(fs.realpathSync.native(resolveCommand('adapter', env, root)), fs.realpathSync.native(path.join(ext, 'bin', 'adapter')), 'doctor reports the same file');
 });
 
 test('R34-1b: an npm shim finds node through a relative PATH entry from the child folder', { skip: !WIN && 'npm .cmd shims are Windows-only' }, (t) => {

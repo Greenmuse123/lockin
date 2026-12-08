@@ -27,12 +27,12 @@ export function withoutLockinVars(env) {
   return out;
 }
 
-/** The variable's value as set (trimmed), or null. */
+/** The variable's value exactly as set (`qa ` and `qa` can be different folders), or null when blank. */
 function holdoutSetting(env) {
   if (!env) return null;
   const key = Object.keys(env).find((k) => k.toUpperCase() === HOLDOUT_ENV);
   const raw = key ? env[key] : null;
-  return raw && raw.trim() ? raw.trim() : null;
+  return raw && raw.trim() ? raw : null;
 }
 
 /** The holdout folder from the environment, or null. `~` is the home folder. */

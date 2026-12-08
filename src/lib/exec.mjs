@@ -13,7 +13,9 @@ export const _platform = { win32: process.platform === 'win32' };
 export function resolveCommand(cmd, env = process.env, cwd = process.cwd()) {
   if (cmd === 'node') return process.execPath;
   if (cmd.includes('/') || cmd.includes('\\')) {
-    const abs = path.resolve(cwd, cmd); // relative commands resolve against the repo, not the caller
+    // Relative commands resolve against the repo, not the caller. POSIX applies `..` after links, so there
+    // the spelling is kept (joined as text) for both the check and the launch; Windows applies it as text.
+    const abs = _platform.win32 ? path.resolve(cwd, cmd) : cmd.startsWith('/') ? cmd : `${cwd}/${cmd}`;
     return fs.existsSync(abs) ? abs : null;
   }
   return searchPath(cmd, env, cwd);

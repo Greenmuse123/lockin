@@ -77,7 +77,16 @@ export function insideRoot(root, rel) {
   // Check the nearest existing ancestor, so a not-yet-created file under a linked folder is caught too.
   let probe = abs;
   while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe);
-  if (escapes(fs.realpathSync(root), fs.realpathSync(probe))) {
+  // The kernel's own resolution (realpath.native): a link target with `..` after another link is resolved
+  // in file-system order, as the later open() will, never as text. A name that is not UTF-8 cannot be
+  // compared as text, so it is refused.
+  const real = (p) => {
+    const b = fs.realpathSync.native(p, { encoding: 'buffer' });
+    const s = b.toString();
+    if (!Buffer.from(s).equals(b)) throw new LockinError(`path resolves through a name that is not valid UTF-8: ${rel}`, 'E_PATH');
+    return s;
+  };
+  if (escapes(real(root), real(probe))) {
     throw new LockinError(`path resolves outside the repo root through a symlink: ${rel}`, 'E_PATH');
   }
   return abs;
