@@ -169,7 +169,8 @@ export function runArgv(argv, { cwd = process.cwd(), input = null, timeoutSec = 
       clearTimeout(timer);
       const full = Buffer.concat(out);
       resolve({
-        code: code ?? (signal ? 128 : 1),
+        // A run stopped by the timeout failed, even if the child caught the signal and exited 0.
+        code: timedOut && !code ? 124 : code ?? (signal ? 128 : 1),
         stdout: bounded(full),
         stderr: bounded(Buffer.concat(err)),
         timedOut,

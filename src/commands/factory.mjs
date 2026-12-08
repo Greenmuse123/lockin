@@ -430,7 +430,9 @@ const CONTROL = new Set(['if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'wh
   // An alias (or shell option that enables one) can make any later word mean `exit 0`.
   'alias', 'unalias', 'shopt', 'enable',
   // zsh changes options (errexit included) with its own builtins, which are not followed here.
-  'setopt', 'unsetopt', 'emulate']);
+  'setopt', 'unsetopt', 'emulate',
+  // A changed folder changes which factory a relative `factory/lockin.mjs` checks.
+  'cd', 'pushd', 'popd']);
 // An exit status the shell reports as a failure: 1 to 255 (`exit 256` is 0).
 const FAILURE = /^([1-9]|[1-9]\d|1\d\d|2[0-4]\d|25[0-5])$/;
 // `set -o` names whose effect on running the hook is known; `+o` may also switch noexec off.
@@ -652,7 +654,7 @@ export async function hooks({ args, flags, io }) {
         if (!hookRunnable(file)) {
           io.err(`git: ${file} is yours and runs lockin check, but it is not executable, so git skips it: chmod +x it`);
           code = 1;
-        } else io.out(`git: ${file} is yours and already runs lockin check; left as is${lockinCheckLine(existing).staged ? '' : ' (add --staged so it checks what is committed)'}`);
+        } else io.out(`git: ${file} is yours and already runs lockin check; left as is${lockinCheckLine(existing).staged ? '' : ' (add --staged so it also verifies the staged run evidence)'}`);
       } else if (!ours) {
         const mentions = /lockin\.mjs["']?\s+check/.test(existing);
         io.err(`git: ${file} exists and is not lockin's${mentions ? ' (it runs lockin check only conditionally, or after control flow, so it is unverified)' : ''}; left as is. Add this as an unconditional top-level line yourself:\n  node factory/lockin.mjs check --staged || exit 1`);
@@ -803,7 +805,9 @@ function shellWords(cmd, powershell = false, depth = 0) {
       if (/^(sh|bash|dash|ksh|zsh)$/.test(name)) {
         let j = k + 1;
         let script = false;
-        for (; j < words.length && cmdOf[j] === cmdOf[k] && /^[-+][A-Za-z-]/.test(words[j]); j++) {
+        // An outer redirection's target (`sh -c <in.txt 'cat'`) is neither an option nor the script.
+        for (; j < words.length && cmdOf[j] === cmdOf[k] && (redirTargets.has(j) || /^[-+][A-Za-z-]/.test(words[j])); j++) {
+          if (redirTargets.has(j)) continue;
           const opt = words[j];
           if (opt === '--') { j++; break; }
           if (/^--(rcfile|init-file)$/.test(opt)) { j++; continue; } // these take a file name
@@ -816,7 +820,8 @@ function shellWords(cmd, powershell = false, depth = 0) {
         const valued = /^-(executionpolicy|ex|ep|workingdirectory|wd|configurationname|config|settingsfile|inputformat|in|outputformat|of|o|version|v|windowstyle|w|psconsolefile|custompipename)$/i;
         let j = k + 1;
         let wd = null;
-        for (; j < words.length && cmdOf[j] === cmdOf[k] && words[j].startsWith('-'); j++) {
+        for (; j < words.length && cmdOf[j] === cmdOf[k] && (redirTargets.has(j) || words[j].startsWith('-')); j++) {
+          if (redirTargets.has(j)) continue;
           if (/^-(c|command)$/i.test(words[j])) {
             // The rest of this command (not the outer commands after it) is the script.
             const rest = [];
@@ -832,7 +837,9 @@ function shellWords(cmd, powershell = false, depth = 0) {
             const rebase = (x) => {
               if (remotePath(x) || /^~/.test(x)) return x;
               if (win && path.isAbsolute(x) && !/^[a-z]:/i.test(plainSpelling(x))) return /^[a-z]:/i.test(wd) ? path.resolve(wd, x) : x;
-              return path.isAbsolute(x) ? x : path.join(wd, x);
+              if (path.isAbsolute(x)) return x;
+              // POSIX resolves `..` after the links before it, so the text keeps its components.
+              return win ? path.join(wd, x) : `${wd.replace(/\/+$/, '')}/${x}`;
             };
             nested.push(...(wd === null ? inner : inner.map(rebase)));
             break;

@@ -13,7 +13,9 @@ The orchestrator runs `node factory/lockin.mjs prove` (it re-runs every slice an
 4. If anything is wrong, the verdict is REWORK with specifics. Don't patch it yourself; any edit makes the proof stale.
 5. End your output with one line: `LOCKIN_VERDICT {"verdict":"SHIP","proof":"<hash>"}` (or REWORK). lockin records it from the dispatch transcript, and the gate refuses a `verdict.json` that disagrees.
 6. Write `proof.md` (criterion → how checked → what you saw) and `verdict.json`: `{"verdict":"SHIP|REWORK","proof":"<hash>","builder_model":"...","verifier_model":"...","notes":"..."}`.
-7. Gate. When it passes, the human reviews and approves.
+7. Stop there: emit the verdict line and write the two files. lockin records the dispatch only after you return, so the gate cannot pass from inside your session.
+
+The orchestrator, after `dispatch verifier` returns, runs `gate`; when it passes, the human reviews and approves.
 
 ## 06-ship
 Commit everything that was proven (git-ignored build output the proof covered included, or exclude it with `fingerprintExclude` before proving). **Never commit credentials:** `.env`, `.env.local`, key files and secret folders belong in `fingerprintExclude` (in `factory/config.json`, owned by the human) before `prove`; if one shows up as "proven but not in the commit", stop. The human adds it to `fingerprintExclude`, then, in order:

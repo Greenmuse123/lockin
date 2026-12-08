@@ -76,7 +76,7 @@ test('R23-6: the --staged warning comes from the check line, not a comment', asy
   assert.deepEqual(lockinCheckLine(`#!/bin/sh\n${check}\n`), { staged: true });
   const { r } = await installAndDoctor(hook);
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /add --staged so it checks what is committed/);
+  assert.match(r.out, /add --staged so it also verifies the staged run evidence/);
   const staged = await installAndDoctor(`#!/bin/sh\n${check} # staged index\n`);
   assert.doesNotMatch(staged.r.out, /add --staged/);
 });
