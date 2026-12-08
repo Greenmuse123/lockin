@@ -290,7 +290,7 @@ export function headings(markdown) {
     // lazy lines that continue it) is never a heading: what follows it is a thematic break.
     const under = rest.match(/^ {0,3}(=+|-+)[ \t]*$/);
     if (under && para && para.base === base) { // a quoted paragraph has no base, so it never matches
-      out.push({ level: under[1][0] === '=' ? 1 : 2, name: para.text.join(' ').trim(), line: para.start, end: i });
+      if (base === 0) out.push({ level: under[1][0] === '=' ? 1 : 2, name: para.text.join(' ').trim(), line: para.start, end: i });
       para = null;
       continue;
     }
@@ -369,7 +369,13 @@ export function frontMatterEnd(lines, { loose = false } = {}) {
   const close = lines.indexOf('---', 1);
   if (close < 0) return 0;
   if (loose) return close + 1; // evidence never comes from anything a renderer could take for metadata
-  const yaml = (l) => /^(?:[A-Za-z0-9_-]+:(?:[ \t].*)?|[ \t]+-[ \t]+\S.*|[ \t]*#.*|[ \t]*)$/.test(l);
+  let listKey = false; // a "key:" with nothing after it is open for "  - item" lines
+  const yaml = (l) => {
+    if (/^[ \t]*(?:#.*)?$/.test(l)) return true;
+    const kv = l.match(/^[A-Za-z0-9_-]+:([ \t].*)?$/);
+    if (kv) { listKey = !(kv[1] || '').trim(); return true; }
+    return listKey && /^[ \t]+-[ \t]+\S.*$/.test(l);
+  };
   return lines.slice(1, close).every(yaml) ? close + 1 : 0;
 }
 
@@ -640,7 +646,7 @@ export function underlineLines(markdown) {
   let i = Math.max(1, frontMatterEnd(lines));
   const out = [];
   for (; i < lines.length; i++) {
-    if (lines[i - 1].trim() && /^[\s>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*[\s>]*(?:=+|-+)[ \t]*$/.test(lines[i])) out.push(i);
+    if (/[^ \t]/.test(lines[i - 1]) && /^[\s>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*[\s>]*(?:=+|-+)[ \t]*$/.test(lines[i])) out.push(i);
   }
   return out;
 }

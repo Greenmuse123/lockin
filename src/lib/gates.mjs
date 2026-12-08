@@ -268,10 +268,9 @@ const VALIDATORS = {
       const NONE = /^none\.?$/i;
       const items = [];
       const stray = [];
-      for (const l of open.split('\n').map((x) => x.trim()).filter(Boolean)) {
-        const m = l.match(/^(?:[-*+]|\d+[.)])(?:\s+([\s\S]*))?$/);
-        if (m) { if (!NONE.test((m[1] || '').trim())) items.push(l); }
-        else if (!NONE.test(l)) stray.push(l);
+      for (const l of listLines(open)) {
+        if (l.item !== null) { if (!NONE.test(l.item.trim())) items.push(l.raw); }
+        else if (!NONE.test(l.raw)) stray.push(l.raw);
       }
       if (items.length) fail(`${items.length} open question(s) remain; keep grilling until the design tree is resolved`);
       if (stray.length) fail(`"## Open questions" must be empty or say "none" (it also holds: ${stray[0].slice(0, 80)})`);
@@ -294,7 +293,7 @@ const VALIDATORS = {
     const items = lines.filter((x) => x.item).map((x) => x.item);
     if (items.length === 0) fail('acceptance criteria must be unchecked checkbox items: "- [ ] user can ..."');
     if (items.some((i) => /^\[[xX]\]/.test(i))) fail('acceptance criteria start unchecked ("- [ ]"); nothing is proven yet at 02-spec');
-    for (const i of items.filter((x) => !/^\[[ xX]\]\s+\S/.test(x) || !showsText(x.slice(3)))) fail(`every acceptance criterion is a "- [ ]" checkbox; this one is not: "${i}"`);
+    for (const i of items.filter((x) => !/^\[[ xX]\][ \t]+\S/.test(x) || !showsText(x.slice(3)))) fail(`every acceptance criterion is a "- [ ]" checkbox; this one is not: "${i}"`);
     for (const l of lines.filter((x) => x.item === null)) fail(`"## Acceptance criteria" holds only checkbox items; stray text: "${l.raw}"`);
     noPlaceholders(md, 'spec.md', fail);
   },
