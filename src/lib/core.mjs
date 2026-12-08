@@ -233,6 +233,7 @@ export function headings(markdown) {
   for (let i = 0; i < fm; i++) lines[i] = '';
   const delims = new Set(); // fence opener and closer lines
   const code = new Set(); // lines inside a fence
+  const indented = new Set(); // lines of an indented code block (four or more columns past the container, no open paragraph)
   const out = [];
   let comment = false; // inside an HTML comment block, which ends on the line holding "-->"
   // list: the content columns of the (nested) list items the scan is in, outermost first. A non-blank
@@ -264,6 +265,7 @@ export function headings(markdown) {
     if (!blank) while (list.length && lead(line) < list[list.length - 1]) list.pop();
     let base = blank || !list.length ? 0 : list[list.length - 1];
     let rest = line.slice(base);
+    if (!blank && !para && /^ {4}/.test(rest)) { indented.add(i); continue; } // literal: never a paragraph line
     // An HTML comment block: the whole line it starts on through the line holding "-->" is hidden. Text
     // after "-->" on that line is part of the block, never a heading.
     if (/^ {0,3}<!--/.test(rest)) {
@@ -312,7 +314,7 @@ export function headings(markdown) {
     else if (para && para.base === base) para.text.push(rest.trim());
     else para = { start: i, base, text: [rest.trim()] };
   }
-  return { lines, list: out, delims, code };
+  return { lines, list: out, delims, code, indented };
 }
 
 /** Line endings normalized (CRLF and a bare CR are each one line break), the same for every reader. */
@@ -392,52 +394,68 @@ export function showsText(text) {
  * original text (an angle destination is never taken for a tag).
  */
 export function visibleText(text) {
-  return inline(String(text).replace(CONTAINER, '')).out;
+  return inlineScan(String(text).replace(CONTAINER, '')).out;
 }
 
 /** True when a line opens an inline link ("](") that does not close on that line (a link split across lines). */
 export function hasOpenLink(text) {
-  return inline(String(text)).open;
+  return inlineScan(String(text)).open;
 }
 
 /** True when a line starts an inline tag ("<span ...") that does not close on that line. */
 export function hasOpenTag(text) {
-  return inline(String(text)).openTag;
+  return inlineScan(String(text)).openTag;
 }
 
-/** The inline pass behind visibleText, hasOpenLink and hasOpenTag. */
-function inline(s) {
+/**
+ * One left-to-right pass over a line's inline tokens, the first to start winning. Returns out (the visible
+ * text), plain (text outside tags and code spans, where a character reference would be decoded), tags (each
+ * complete inline tag, raw), open (a link opened by an eligible "[" that does not close on the line),
+ * openTag (a tag that does not close on the line) and openCode (a backtick run with no closing run on the
+ * line: a code span that may cross lines).
+ */
+export function inlineScan(s) {
   let out = '';
+  let plain = '';
+  const tags = [];
   let open = false;
   let openTag = false;
+  let openCode = false;
+  let brackets = 0; // unescaped "[" openers that a "](" may close
   let i = 0;
+  const text = (t) => { out += t; plain += t; };
   while (i < s.length) {
-    if (s[i] === '\\' && i + 1 < s.length) { out += s.slice(i, i + 2); i += 2; continue; } // an escape is text
+    if (s[i] === '\\' && i + 1 < s.length) { text(s.slice(i, i + 2)); i += 2; continue; } // an escape is text
     if (s[i] === '<') {
       TAG_AT.lastIndex = i;
       const t = TAG_AT.exec(s);
-      if (t) { i += t[0].length; continue; }
+      if (t) { tags.push(t[0]); i += t[0].length; continue; }
       if (/^<\/?[A-Za-z][A-Za-z0-9-]*(?:\s|$)/.test(s.slice(i))) openTag = true; // may close on a later line
     }
     if (s[i] === '`') {
       let j = i;
       while (s[j] === '`') j++;
       const close = codeClose(s, j, j - i);
-      if (close < 0) { out += s.slice(i, j); i = j; continue; }
+      if (close < 0) { openCode = true; text(s.slice(i, j)); i = j; continue; }
       out += s.slice(j, close);
       i = close + (j - i);
       continue;
     }
-    if (s[i] === ']' && s[i + 1] === '(') {
-      const end = linkEnd(s, i + 2);
-      if (end < 0) { open = true; out += ']('; i += 2; continue; } // not a link: "](" is text
-      out += ']';
-      i = end;
-      continue;
+    if (s[i] === '[') brackets++;
+    if (s[i] === ']') {
+      if (s[i + 1] === '(' && brackets > 0) {
+        brackets--;
+        const end = linkEnd(s, i + 2);
+        if (end < 0) { open = true; text(']('); i += 2; continue; } // not a link: "](" is text
+        text(']');
+        i = end;
+        continue;
+      }
+      if (brackets > 0) brackets--;
     }
-    out += s[i++];
+    text(s[i++]);
   }
-  return { out, open, openTag };
+  return { out, plain, tags, open, openTag, openCode };
 }
 
 /** Where a code span whose opening run of n backticks ends at j closes (the start of the closing run), or -1. */

@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONTAINER, hasOpenLink, hasOpenTag, hasProse, headings, showsText, visibleText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
+import { CONTAINER, hasOpenLink, hasOpenTag, hasProse, inlineScan, headings, showsText, visibleText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -197,23 +197,31 @@ export function stripCodeSpans(s) {
   return out;
 }
 
+/** Inline HTML that shows a reader nothing, or not what is written: refused in governed documents. */
+const HIDDEN_TAG = /^<\/?(?:template|script|style|noscript|title|head|meta|link|base|iframe|object|embed)\b|^<[A-Za-z][^>]*\s(?:hidden|style)\b/i;
+
 /** A governed section appears at most once: a second copy would be read by a person but not by the gate. */
 function onlyOnce(md, file, names, fail) {
   // HTML a reader does not see as written (a comment, or a block such as <pre> or <details>) is refused
   // outside code rather than interpreted; a governed document is plain Markdown.
-  const { code, delims } = headings(md);
+  const { code, delims, indented } = headings(md);
   splitLines(md).forEach((l, i) => {
-    if (code.has(i) || delims.has(i)) return;
+    if (code.has(i) || delims.has(i) || indented.has(i)) return; // code is literal: nothing in it is interpreted
     // Container content: after any mix of quote and list markers (a list item inside a quote, and the reverse).
     const prefix = l.match(CONTAINER)[0];
     const content = l.slice(prefix.length);
     const bare = stripCodeSpans(l);
+    const scan = inlineScan(l); // the same token boundaries visibleText reads
     // A comment beside an inline tag is ambiguous (a backtick in an attribute changes the pairing): refused too.
     if (bare.includes('<!--') || (l.includes('<!--') && /<\/?[A-Za-z]|\]\(|\]:/.test(l))) fail(`${file}:${i + 1}: an HTML comment hides text from a reader; delete it (or quote "<!--" in a code span)`);
-    else if (/&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/.test(l.includes('](') ? l : bare)) { // beside a link, backtick pairing is ambiguous: read the raw line
+    else if (/&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});/.test(scan.plain)) { // text outside tags and code spans, where a reference is decoded
       fail(`${file}:${i + 1}: a character reference (like "&nbsp;") shows a reader another character; type the character itself`);
     } else if (prefix.includes('>') && /^ {0,3}(?:`{3,}|~{3,})/.test(content)) {
       fail(`${file}:${i + 1}: a fence inside a block quote is not supported; put the example in an unquoted fence`);
+    } else if (scan.openCode) {
+      fail(`${file}:${i + 1}: a code span that does not close on its line is not supported; close each backtick run on its line`);
+    } else if (/<[?!]/.test(scan.plain) || scan.tags.some((t) => HIDDEN_TAG.test(t))) {
+      fail(`${file}:${i + 1}: HTML a reader does not see (a template, script, style, processing instruction or declaration, or a hidden or styled tag) is not supported; write plain Markdown`);
     } else if (hasOpenLink(l)) {
       fail(`${file}:${i + 1}: a link that does not close on its line is not supported; keep each link on one line`);
     } else if (hasOpenTag(l)) {
