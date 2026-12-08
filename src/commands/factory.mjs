@@ -146,6 +146,10 @@ export async function init({ flags, io }) {
   const backups = new Map();
   try {
     for (const item of plan) {
+      const entry = fs.lstatSync(item.abs, { throwIfNoEntry: false });
+      if (entry && entry.isSymbolicLink() && !fs.existsSync(item.abs)) {
+        throw new LockinError(`${item.rel} is a link to a file that does not exist; init will not create its target`, 'E_INIT');
+      }
       const existing = fs.existsSync(item.abs) ? fs.readFileSync(item.abs, 'utf8') : null;
       if (existing === null) {
         writeText(item.abs, item.mode === 'block' ? blockOf(item.content) : item.content);
@@ -278,6 +282,35 @@ function declaredPath(root, given) {
   return head === null ? null : path.join(head, ...parts.slice(last + 1).filter((s) => s && s !== '.'));
 }
 
+/**
+ * Every place the kernel passes through while looking up `given` under `root`: at each link met on the way
+ * (a folder or the file itself, every hop of a chain), its destination with the rest of the spelling
+ * appended, and finally the end of the walk. `.` is ignored and `..` goes to the parent of where the walk
+ * really is (POSIX); on Windows `..` is applied to the spelling first, as Windows does.
+ */
+function lookupHops(root, given) {
+  const win = process.platform === 'win32';
+  const spelled = win ? path.relative(root, path.resolve(root, given)) : String(given);
+  const parts = spelled.split(win ? /[\\/]/ : /\//);
+  let cur = path.isAbsolute(spelled) ? path.parse(spelled).root : root;
+  const hops = [];
+  for (let i = 0; i < parts.length; i++) {
+    const c = parts[i];
+    if (!c || c === '.') continue;
+    if (c === '..') { cur = path.dirname(cur); continue; }
+    cur = path.join(cur, c);
+    for (let n = 0; n < 40; n++) {
+      let st = null;
+      try { st = fs.lstatSync(cur); } catch { /* missing: nothing more to follow */ }
+      if (!st || !st.isSymbolicLink()) break;
+      cur = path.resolve(path.dirname(cur), fs.readlinkSync(cur));
+      hops.push(path.join(cur, ...parts.slice(i + 1).filter((s) => s && s !== '.')));
+    }
+  }
+  hops.push(cur);
+  return hops;
+}
+
 function collectInput(root, runDir, spec, skip = () => false) {
   const optional = spec.endsWith('?');
   const raw = optional ? spec.slice(0, -1) : spec;
@@ -318,7 +351,8 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
   const isSkipped = (given) => {
     let target = null;
     try { target = insideRoot(root, given); } catch { /* collectInput reports it */ }
-    return skipped.some((id) => skippedInput(path.join(run.dir, id), declaredPath(root, given), target));
+    const hops = lookupHops(root, given);
+    return skipped.some((id) => skippedInput(path.join(run.dir, id), declaredPath(root, given), target) || hops.some((h) => underSkipped(path.join(run.dir, id), h)));
   };
   for (const spec of data.inputs || []) {
     // Only this run's own artifacts of a skipped stage ({run}/02-spec/...); shared references stay. Both the

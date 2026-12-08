@@ -39,7 +39,8 @@ test('R41-1: a proof manifest moved outside and linked back is refused by check 
   write(dir, `${rd}/06-ship/ship.md`, `# Ship\nCommit ${git(dir, 'rev-parse', 'HEAD')}\n`);
   const g = await cli(dir, ['gate'], { env: APPROVE_ENV });
   assert.equal(g.code, 1);
-  assert.match(g.err, /reached through a link/);
+  // R42-3: the manifest refusal is a direct gate failure, not only the later artifacts-intact check.
+  assert.match(g.err, /^  - proof manifest \S+ is reached through a link/m);
 
   // prove at 05 with the proofs folder linked to shared storage writes nothing there.
   const fresh = await repo();

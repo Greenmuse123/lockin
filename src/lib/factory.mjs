@@ -200,9 +200,12 @@ export function readCurrent(root) {
 
 export function resolveRunId(root, requested) {
   if (requested) {
-    const match = listRuns(root).find((r) => r === requested || r.startsWith(requested + '-') || r.split('-')[0] === requested);
-    if (!match) throw new LockinError(`no run "${requested}"`, 'E_NO_RUN', 'lockin status --all');
-    return match;
+    const runs = listRuns(root);
+    if (runs.includes(requested)) return requested;
+    const matches = runs.filter((r) => r.startsWith(requested + '-') || r.split('-')[0] === requested);
+    if (!matches.length) throw new LockinError(`no run "${requested}"`, 'E_NO_RUN', 'lockin status --all');
+    if (matches.length > 1) throw new LockinError(`run "${requested}" is ambiguous: ${matches.join(', ')}`, 'E_AMBIGUOUS_RUN', 'name the run by its full id');
+    return matches[0];
   }
   const current = readCurrent(root);
   const id = current && current.trim();
