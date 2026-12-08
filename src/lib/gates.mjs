@@ -201,6 +201,15 @@ export function stripCodeSpans(s) {
 const HIDDEN_ELEMENTS = new Set(['template', 'script', 'style', 'noscript', 'title', 'head', 'meta', 'link', 'base', 'iframe', 'object', 'embed', 'datalist', 'dialog', 'audio', 'video', 'canvas', 'noembed', 'noframes', 'frameset', 'frame', 'param', 'source', 'track', 'svg', 'math', 'rp', 'details', 'progress', 'meter', 'select', 'option', 'optgroup', 'textarea', 'xmp', 'plaintext', 'listing', 'input', 'img', 'picture']);
 const hiddenTag = (t) => { const { name, attrs } = tagParts(t); return HIDDEN_ELEMENTS.has(name) || ['hidden', 'style', 'popover'].some((a) => attrs.includes(a)); };
 
+/** A plain link: a label without brackets, backticks or backslashes, then an address of visible ASCII-safe characters. */
+const PLAIN_LINK = /\[[^[\]`\\\n]*\]\([^\x00-\x20\x7f()<>"'[\]\\`]*\)/g;
+/** True when a line with link syntax is anything but plain links (and a leading checkbox) among plain text. */
+function linkProblem(l) {
+  if (!l.includes('](')) return false;
+  const rest = stripCodeSpans(l.slice(l.match(CONTAINER)[0].length).replace(/^\[[ xX]\](?=[ \t]|$)/, '').replace(PLAIN_LINK, ' '));
+  return /[[\]`]/.test(rest);
+}
+
 /** A governed section appears at most once: a second copy would be read by a person but not by the gate. */
 function onlyOnce(md, file, names, fail) {
   // HTML a reader does not see as written (a comment, or a block such as <pre> or <details>) is refused
@@ -225,8 +234,8 @@ function onlyOnce(md, file, names, fail) {
       fail(`${file}:${i + 1}: a code span that does not close on its line is not supported; close each backtick run on its line`);
     } else if (/<[?!]/.test(scan.plain) || scan.tags.some(hiddenTag)) {
       fail(`${file}:${i + 1}: HTML a reader does not see (a template, script, style, processing instruction or declaration, or a hidden, popover or styled tag) is not supported; write plain Markdown`);
-    } else if (/\]\((?![^\s()<>"'[\]\\]*\))/.test(l) || /\[[^\]\n]*\[[^\]\n]*\]\(/.test(l)) {
-      fail(`${file}:${i + 1}: a link in a governed document is plain: [text](address), with no title, no nested brackets, and no space, quote, bracket or parenthesis in the address`);
+    } else if (linkProblem(l)) {
+      fail(`${file}:${i + 1}: a link in a governed document is plain: [text](address), with no title, no nested brackets, and no space, quote, bracket, parenthesis or control character in the address; beside a link, a bracket or backtick sits only inside a complete code span`);
     } else if (scan.tags.length) {
       fail(`${file}:${i + 1}: inline HTML is not supported in a governed document; write plain Markdown (show a tag in a code span)`);
     } else if ((/\]\(/.test(l) || AUTOLINK.test(l)) && /<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)/.test(l)) { // raw: link syntax decides what is HTML
@@ -473,7 +482,8 @@ const VALIDATORS = {
         continue;
       }
       const check = item.match(/(?:^|[ \t])check:\s*([a-z0-9][a-z0-9-]*)\s*\.?\s*$/i);
-      const proseHit = visibleText(item).match(/(?:^|[ \t])prose:\s*(\S[\s\S]*)$/i); // in the text a reader sees (never a link title)
+      const proseOutside = /(?:^|[ \t])prose:/i.test(visibleText(stripCodeSpans(item.replace(new RegExp(AUTOLINK.source, 'g'), ' ')))); // the marker itself is plain text
+      const proseHit = proseOutside && visibleText(item).match(/(?:^|[ \t])prose:\s*(\S[\s\S]*)$/i); // in the text a reader sees (never a link title)
       const proseM = proseHit && /[\p{L}\p{N}]/u.test(proseHit[1]) ? proseHit : null; // already visible text: not parsed again
       if (check) {
         const c = known.get(check[1]);
