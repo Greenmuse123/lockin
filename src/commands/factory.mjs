@@ -314,7 +314,15 @@ function walkInput(root, given) {
   while (pending.length) {
     const c = pending.shift();
     if (c === DIR) continue; // reached only when cur is a folder (checked below)
-    if (c === '..') { cur = path.dirname(cur); continue; }
+    if (c === '..') {
+      if (!win) {
+        try { fs.statSync(`${cur}/..`); } catch (e) { // not path.join: the kernel must search `cur` for `..`
+          throw new LockinError(`input ${given} cannot be looked up: ${e.code || e.message} at ${path.relative(root, cur) || cur}/..`, 'E_PATH');
+        }
+      }
+      cur = path.dirname(cur);
+      continue;
+    }
     const next = path.join(cur, c);
     let st = null;
     try { st = fs.lstatSync(next); } catch (e) {
@@ -357,7 +365,9 @@ function linkSitsIn(dir, entry) {
   const parent = path.dirname(entry);
   if (underSkipped(dir, parent)) return true;
   const own = entryId(dir);
-  return own !== null && entryId(entry) === own;
+  // Same containing folder (by identity) and the same entry in it (by identity, so any case of its name):
+  // a hard link to the same link inode elsewhere is a different entry.
+  return own !== null && fileId(parent) !== null && fileId(parent) === fileId(path.dirname(dir)) && entryId(entry) === own;
 }
 
 /** The identity of a folder entry itself (a link is not followed), reached through its parent's real path. */
@@ -368,7 +378,7 @@ function entryId(p) {
   } catch { return null; }
 }
 
-function collectInput(root, runDir, spec, skip = () => false) {
+function collectInput(root, runDir, spec, skip = () => false, failed = () => false) {
   const optional = spec.endsWith('?');
   const raw = optional ? spec.slice(0, -1) : spec;
   const relPath = raw.replace('{run}', path.relative(root, runDir).replace(/\\/g, '/'));
@@ -382,8 +392,17 @@ function collectInput(root, runDir, spec, skip = () => false) {
       .filter((f) => /\.(md|json|txt)$/.test(f))
       .sort()
       .map((f) => `${relPath.replace(/\/$/, '')}/${f}`)
-      .filter((rel) => !skip(rel)) // a child linked into a skipped stage is left out too
-      .map((rel) => ({ rel, text: readText(insideRoot(root, rel)) }));
+      .flatMap((rel) => {
+        // A child the kernel cannot look up (a link loop, a dangling link) is missing: left out of an optional
+        // folder, reported by name for a required one. A child linked into a skipped stage is left out.
+        const text = failed(rel) ? null : skip(rel) ? undefined : readText(insideRoot(root, rel));
+        if (text === undefined) return [];
+        if (text === null) {
+          if (optional) return [];
+          throw new LockinError(`required input missing: ${rel}`, 'E_INPUT', 'fix or remove that file, or mark the input optional with "?" in the contract');
+        }
+        return [{ rel, text }];
+      });
   }
   return [{ rel: relPath, text: readText(abs) }];
 }
@@ -421,7 +440,7 @@ export function buildContext(root, cfg, run, stageId, sliceId) {
       throw new LockinError(`required input missing: ${given}`, 'E_INPUT', 'produce it in the earlier stage, or mark the input optional with "?" in the contract');
     }
     if (isSkipped(given)) continue;
-    parts.push(...collectInput(root, run.dir, String(spec), isSkipped));
+    parts.push(...collectInput(root, run.dir, String(spec), isSkipped, failed));
   }
   if (sliceId) {
     const locked = lockedSlices(run);
@@ -515,7 +534,7 @@ export async function doctor({ flags, io }) {
     }
     add(fs.existsSync(path.join(root, 'AGENTS.md')) ? 'ok' : 'fail', 'AGENTS.md present', 'lockin init');
     const pre = gitHooksDir(root);
-    const hook = pre && readText(path.join(pre, 'pre-commit'));
+    const hook = pre && rawText(path.join(pre, 'pre-commit'));
     const unreachable = pre && hooksPathProblem(root);
     const top = pre && otherGitTop(root);
     const hookOk = !unreachable && !top && Boolean(hook) && runsLockinCheck(hook) && hookRunnable(path.join(pre, 'pre-commit'));
@@ -652,6 +671,11 @@ const OLD_PRE_COMMITS = ['#!/bin/sh\n# lockin: every commit must pass the factor
 
 const isLockinHook = (h, hook) => h && h.command === hook.command && JSON.stringify(h.args) === JSON.stringify(hook.args);
 
+/** A hook file's text exactly as the shell reads it (no line-ending normalization), or null. */
+function rawText(p) {
+  return fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null;
+}
+
 /**
  * True when a shell hook visibly runs `node factory/lockin.mjs check` so that a failure blocks the
  * commit: an unindented line, with nothing before it that could exit or branch. Anything cleverer is
@@ -765,7 +789,10 @@ function plainCommands(line) {
  * `exec node ... check`, `node ... check || exit N`, or a bare line when errexit is on or nothing follows.
  */
 export function lockinCheckLine(text) {
-  const lines = String(text).split(/\r?\n/);
+  // A carriage return is part of the word the shell passes on (`--staged\r` is not `--staged`), and
+  // shells disagree about it: a hook holding one is unverified.
+  if (String(text).includes('\r')) return null;
+  const lines = String(text).split('\n');
   let setE = false;
   // The interpreter line counts too: `#!/bin/sh -n` only checks syntax and `-s` reads commands from stdin
   // instead of the file. Only options known to still run the script are read (`-e` turns errexit on):
@@ -894,7 +921,7 @@ export async function hooks({ args, flags, io }) {
       code = 1;
     } else {
       const file = path.join(dir, 'pre-commit');
-      const existing = readText(file);
+      const existing = rawText(file);
       const ours = existing === null || existing === PRE_COMMIT || OLD_PRE_COMMITS.includes(existing.replace(/\r\n/g, '\n'));
       if (!ours && runsLockinCheck(existing)) {
         // The owner's own hook already runs the check: never overwrite it.

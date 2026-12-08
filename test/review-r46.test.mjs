@@ -82,7 +82,7 @@ test('R46-3: another case of a linked skipped folder\'s name is the same entry',
     assert.equal((await cli(dir, ['dispatch', 'planner'])).code, 0, spelled);
     seen.push(/RELEASE-POLICY/.test(prompt(dir)));
   }
-  assert.equal(seen[0], seen[1], 'both spellings get the same decision');
+  assert.deepEqual(seen, [false, false], 'both spellings cross the skipped stage entry, so neither prompt holds the file');
 });
 
 test('R46-4: a POSIX file whose name ends in a backslash and a dot is a file, skipped in the quick lane', { skip: POSIX_ONLY }, async () => {
