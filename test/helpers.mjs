@@ -89,7 +89,7 @@ export const GRILL = `# Grill: greeting
 ## Intent
 A greet(name) function.
 ## Decisions
-- D1: greet returns "Hello, <name>!". Why: simplest useful behavior.
+- D1: greet returns "Hello, \`<name>\`!". Why: simplest useful behavior.
 ## Open questions
 none
 `;

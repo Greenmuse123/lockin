@@ -37,7 +37,8 @@ test('R71-3: attribute names come from the tag grammar, not a word search', asyn
   assert.equal(hid.code, 1);
   assert.match(hid.err, HIDDEN);
   const ok = await specGate(SPEC.replace(CRIT, '- [ ] <span title="initially hidden during setup">Published</span>'));
-  assert.equal(ok.code, 0, ok.err);
+  assert.equal(ok.code, 1, ok.err); // R85: inline HTML is refused in governed prose
+  assert.match(ok.err, /inline HTML is not supported in a governed document/);
   assert.deepEqual(tagParts('<span title="a > b" hidden>'), { name: 'span', attrs: ['title', 'hidden'] });
 });
 

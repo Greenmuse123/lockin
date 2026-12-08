@@ -53,7 +53,8 @@ test('R69-3: an inline tag split across lines is refused', async () => {
   assert.equal(g.code, 1);
   assert.match(g.err, /an HTML tag that does not close on its line is not supported/);
   const ok = await specGate(SPEC.replace('No greeting exists.', 'No greeting\nexists <b>yet</b>.'));
-  assert.equal(ok.code, 0, ok.err);
+  assert.equal(ok.code, 1, ok.err); // R85: inline HTML is refused in governed prose
+  assert.match(ok.err, /inline HTML is not supported in a governed document/);
   assert.equal(hasOpenTag('a <span'), true);
   assert.equal(hasOpenTag('a <span>b</span>'), false);
   assert.equal(hasOpenTag('`<span`'), false); // literal in a code span
@@ -72,7 +73,7 @@ test('R69-4: indented code in a container is never a decision or a correction', 
 test('R69-5: "](" inside a tag or a code span opens no link', async () => {
   const g = await specGate(SPEC.replace(CRIT, '- [ ] <span title="](">works</span>'));
   assert.equal(g.code, 1, g.err); // R83: a link and inline HTML on one line are refused
-  assert.match(g.err, /a link and inline HTML on one line are not supported/);
+  assert.match(g.err, /inline HTML is not supported in a governed document|a link and inline HTML on one line are not supported|HTML a reader does not see/);
   const c = await specGate(SPEC.replace(CRIT, '- [ ] greet never prints `](` as text'));
   assert.equal(c.code, 0, c.err);
   assert.equal(hasOpenLink('see [y]('), true);

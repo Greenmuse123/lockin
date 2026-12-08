@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONTAINER, FENCE_OPEN, layoutProblems, hasOpenLink, hasOpenTag, hasProse, inlineScan, tagParts, headings, showsText, visibleText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
+import { AUTOLINK, CONTAINER, FENCE_OPEN, layoutProblems, hasOpenLink, hasOpenTag, hasProse, inlineScan, tagParts, headings, showsText, visibleText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -199,8 +199,6 @@ export function stripCodeSpans(s) {
 
 /** Inline HTML that shows a reader nothing, or not what is written: refused in governed documents. */
 const HIDDEN_ELEMENTS = new Set(['template', 'script', 'style', 'noscript', 'title', 'head', 'meta', 'link', 'base', 'iframe', 'object', 'embed', 'datalist', 'dialog', 'audio', 'video', 'canvas', 'noembed', 'noframes', 'frameset', 'frame', 'param', 'source', 'track', 'svg', 'math', 'rp', 'details', 'progress', 'meter', 'select', 'option', 'optgroup', 'textarea', 'xmp', 'plaintext', 'listing', 'input', 'img', 'picture']);
-/** An autolink: a URI (scheme, then no space or angle bracket) or an email address in angle brackets. */
-const AUTOLINK = /<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>|<[^\s<>@]+@[^\s<>]+>/;
 const hiddenTag = (t) => { const { name, attrs } = tagParts(t); return HIDDEN_ELEMENTS.has(name) || ['hidden', 'style', 'popover'].some((a) => attrs.includes(a)); };
 
 /** A governed section appears at most once: a second copy would be read by a person but not by the gate. */
@@ -227,6 +225,8 @@ function onlyOnce(md, file, names, fail) {
       fail(`${file}:${i + 1}: a code span that does not close on its line is not supported; close each backtick run on its line`);
     } else if (/<[?!]/.test(scan.plain) || scan.tags.some(hiddenTag)) {
       fail(`${file}:${i + 1}: HTML a reader does not see (a template, script, style, processing instruction or declaration, or a hidden, popover or styled tag) is not supported; write plain Markdown`);
+    } else if (scan.tags.length) {
+      fail(`${file}:${i + 1}: inline HTML is not supported in a governed document; write plain Markdown (show a tag in a code span)`);
     } else if ((/\]\(/.test(l) || AUTOLINK.test(l)) && /<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)/.test(l)) { // raw: link syntax decides what is HTML
       fail(`${file}:${i + 1}: a link and inline HTML on one line are not supported (link syntax can turn HTML into a title, or a title into HTML); put them on separate lines`);
     } else if (/!\[/.test(l)) { // raw: a backtick in a link title is not a code span

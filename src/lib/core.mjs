@@ -470,6 +470,9 @@ export function inlineScan(s) {
   while (i < s.length) {
     if (s[i] === '\\' && i + 1 < s.length) { out += s.slice(i, i + 2); plain += ' '; i += 2; continue; } // an escape is literal text (an escaped "&" starts no reference)
     if (s[i] === '<') {
+      AUTOLINK_AT.lastIndex = i;
+      const a = AUTOLINK_AT.exec(s);
+      if (a) { text(a[0].slice(1, -1)); i += a[0].length; continue; } // an autolink shows its address
       TAG_AT.lastIndex = i;
       const t = TAG_AT.exec(s);
       if (t) { tags.push(t[0]); plain += ' '; i += t[0].length; continue; } // a tag separates plain segments
@@ -529,6 +532,9 @@ export function tagParts(tag) {
 }
 
 /** An inline HTML open or close tag, attribute values quoted or not. */
+/** An autolink (CommonMark): a URI, or an email address, in angle brackets. */
+export const AUTOLINK = /<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/;
+const AUTOLINK_AT = new RegExp(AUTOLINK.source, 'y');
 const TAG_AT = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/y;
 
 /** Where an inline link that starts its destination at j ends (past its ")"), or -1 when it is not a link. */

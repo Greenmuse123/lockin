@@ -18,7 +18,7 @@ const retroGate = async (corrections) => {
 };
 const CRIT = SPEC.match(/## Acceptance criteria\n[\s\S]*?(?=\n## |$)/)[0];
 const crit = (line) => specGate(SPEC.replace(CRIT, `## Acceptance criteria\n${line}`));
-const MIX = /a link and inline HTML on one line are not supported/;
+const MIX = /inline HTML is not supported in a governed document|a link and inline HTML on one line are not supported|HTML a reader does not see/;
 const HIDDEN = /HTML a reader does not see/;
 
 test('R84-1: an angle-bracket destination beside a link is never exempt', async () => {

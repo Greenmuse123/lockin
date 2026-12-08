@@ -62,10 +62,10 @@ const rd = `factory/runs/${fs.readFileSync(path.join(repo, 'factory/runs/CURRENT
 const APPROVE = { LOCKIN_APPROVE_NONINTERACTIVE: '1', LOCKIN_APPROVER: 'demo-human' };
 
 note('## 01-grill: a gate that refuses vague work');
-file(`${rd}/01-grill/grill.md`, '# Grill: greeting\n## Intent\nA greet(name) helper for the CLI banner.\n## Decisions\n- D1: greet returns "Hello, <name>!". Why: matches the banner spec.\n## Open questions\n- Should an empty name throw?\n');
+file(`${rd}/01-grill/grill.md`, '# Grill: greeting\n## Intent\nA greet(name) helper for the CLI banner.\n## Decisions\n- D1: greet returns "Hello, `<name>`!". Why: matches the banner spec.\n## Open questions\n- Should an empty name throw?\n');
 sh('node factory/lockin.mjs gate', L('gate'));
 note('The grill continues until the question is answered, and the answer becomes a decision:');
-file(`${rd}/01-grill/grill.md`, '# Grill: greeting\n## Intent\nA greet(name) helper for the CLI banner.\n## Decisions\n- D1: greet returns "Hello, <name>!". Why: matches the banner spec.\n- D2: an empty name returns "Hello, friend!". Why: the banner must never crash.\n## Open questions\nnone\n');
+file(`${rd}/01-grill/grill.md`, '# Grill: greeting\n## Intent\nA greet(name) helper for the CLI banner.\n## Decisions\n- D1: greet returns "Hello, `<name>`!". Why: matches the banner spec.\n- D2: an empty name returns "Hello, friend!". Why: the banner must never crash.\n## Open questions\nnone\n');
 sh('node factory/lockin.mjs gate', L('gate'));
 sh('node factory/lockin.mjs approve   # the human, in their terminal', L('approve'), APPROVE);
 sh('node factory/lockin.mjs gate', L('gate'));

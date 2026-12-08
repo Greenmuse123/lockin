@@ -47,7 +47,7 @@ test('R66-3: an empty link label, a link destination or "&nbsp;" is not required
   assert.equal(crit.code, 1);
   assert.match(crit.err, /every acceptance criterion is a "- \[ \]" checkbox/);
   // A link with a visible label is evidence.
-  const ok = await grillGate(GRILL.replace('- D1: greet returns "Hello, <name>!".', '- [D1](https://example.org/adr/1) as decided: greet returns a greeting.')); // R83: no inline HTML beside a link
+  const ok = await grillGate(GRILL.replace('- D1: greet returns "Hello, `<name>`!".', '- [D1](https://example.org/adr/1) as decided: greet returns a greeting.')); // R83: no inline HTML beside a link
   assert.equal(ok.code, 3, ok.err);
 });
 

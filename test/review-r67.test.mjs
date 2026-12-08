@@ -44,7 +44,8 @@ test('R67-2: inline tags and list numbers are not visible text', async () => {
   assert.equal(num.code, 1);
   assert.match(num.err, /needs a non-empty "## Problem" section/);
   const okTag = await specGate(SPEC.replace(CRIT, '- [ ] <span>works</span>'));
-  assert.equal(okTag.code, 0, okTag.err);
+  assert.equal(okTag.code, 1, okTag.err); // R85: inline HTML is refused in governed prose
+  assert.match(okTag.err, /inline HTML is not supported in a governed document/);
   const okNum = await specGate(SPEC.replace('No greeting exists.', '1. Users cannot sign in'));
   assert.equal(okNum.code, 0, okNum.err);
 });

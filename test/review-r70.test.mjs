@@ -50,7 +50,8 @@ test('R70-3: inline HTML that renders nothing is refused', async () => {
   assert.equal(hid.code, 1);
   assert.match(hid.err, HIDDEN);
   const ok = await specGate(SPEC.replace(CRIT, '- [ ] <span>works</span>'));
-  assert.equal(ok.code, 0, ok.err);
+  assert.equal(ok.code, 1, ok.err); // R85: inline HTML is refused in governed prose
+  assert.match(ok.err, /inline HTML is not supported in a governed document/);
 });
 
 test('R70-4: an indented code block is literal, an open tag in it is fine', async () => {

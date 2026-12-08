@@ -35,7 +35,8 @@ test('R82-2: rp and details are refused like other HTML a reader does not see', 
     assert.match(g.err, /HTML a reader does not see/);
   }
   const ok = await crit('- [ ] <ruby>Export<rt>ex</rt></ruby> works');
-  assert.equal(ok.code, 0, ok.err);
+  assert.equal(ok.code, 1, ok.err); // R85: inline HTML is refused in governed prose
+  assert.match(ok.err, /inline HTML is not supported in a governed document/);
 });
 
 test('R82-3: a nonbreaking-space paragraph after "none" is stray text', async () => {
