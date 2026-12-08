@@ -24,7 +24,7 @@ const crit = (line) => specGate(SPEC.replace(CRIT, `## Acceptance criteria\n${li
 test('R82-1: a title needs a space after an angle-bracket destination', async () => {
   const g = await crit('- [ ] [](<u>"<span hidden>")Export</span>');
   assert.equal(g.code, 1, g.err);
-  const ok = await crit('- [ ] Export works, see [guide](<u> "Guide")');
+  const ok = await crit('- [ ] Export works, see [guide](/u "Guide")'); // R84: an angle destination counts as HTML beside a link
   assert.equal(ok.code, 0, ok.err);
 });
 

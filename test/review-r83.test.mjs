@@ -26,7 +26,7 @@ test('R83-1: a malformed link beside inline HTML is refused', async () => {
     assert.equal(g.code, 1, g.err);
     assert.match(g.err, /a link and inline HTML on one line are not supported|HTML a reader does not see/);
   }
-  const ok = await crit('- [ ] Export works, see [guide](<u> "Guide")');
+  const ok = await crit('- [ ] Export works, see [guide](/u "Guide")'); // R84: an angle destination counts as HTML beside a link
   assert.equal(ok.code, 0, ok.err);
 });
 

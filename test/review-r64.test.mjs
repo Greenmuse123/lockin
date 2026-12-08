@@ -64,8 +64,11 @@ test('R64-3: an HTML block never supplies a decision', async () => {
     assert.equal(g.code, 1, tag);
     assert.match(g.err, /an HTML block is not read as Markdown/, tag);
   }
-  // An autolink and inline HTML in a sentence are fine.
-  const ok = await grillGate(GRILL.replace('A greet(name) function.', 'A greet(name) function, see <https://example.org/> and <kbd>Enter</kbd>.'));
+  // R84: an autolink and inline HTML on one line are refused; on separate lines each is fine.
+  const mix = await grillGate(GRILL.replace('A greet(name) function.', 'A greet(name) function, see <https://example.org/> and <kbd>Enter</kbd>.'));
+  assert.equal(mix.code, 1, mix.err);
+  assert.match(mix.err, /a link and inline HTML on one line are not supported/);
+  const ok = await grillGate(GRILL.replace('A greet(name) function.', 'A greet(name) function, see <https://example.org/>.\nPress <kbd>Enter</kbd>.'));
   assert.equal(ok.code, 3, ok.err);
 });
 
