@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AUTOLINK, CONTAINER, FENCE_OPEN, layoutProblems, hasOpenLink, hasOpenTag, hasProse, inlineScan, tagParts, headings, showsText, visibleScan, visibleText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
+import { AUTOLINK, CONTAINER, FENCE_OPEN, layoutProblems, hasOpenLink, hasOpenTag, hasProse, inlineScan, tagParts, trimBlanks, headings, showsText, visibleScan, visibleText, insideRoot, listItems, listLines, nameLines, namesSection, placeholders, readJson, readMarkdown, readText, section, sha256, splitLines, underlineLines } from './core.mjs';
 import { buildEvidence, builderDispatches, bundleHash, lastBuilderDispatch, latestProof, normalizeModel, passedProof, proofReaders, readManifest, recordedHashMatches } from './factory.mjs';
 import { runArgv } from './exec.mjs';
 import { commitDrift, treeFingerprint } from './fingerprint.mjs';
@@ -266,6 +266,12 @@ function emphasisMarks(out, kinds) {
   return hidden;
 }
 
+/** The addresses of the autolinks inlineScan recognizes (never an autolink-shaped code span). */
+function autolinkAddresses(item) {
+  const { out, kinds } = visibleScan(item);
+  return out.split('').reduce((acc, ch, j) => { if (kinds[j] === 'a') { if (kinds[j - 1] === 'a') acc[acc.length - 1] += ch; else acc.push(ch); } return acc; }, []);
+}
+
 /**
  * The reason after a retro item's last eligible "prose:" marker, or null. The marker is plain text (never
  * code-span content or an autolink address), starts the visible text or follows a visible space or tab,
@@ -296,9 +302,10 @@ export function proseReason(item) {
     reason += out[j];
     if (!(kinds[j] === 'p' && out[j] === '~')) bare += out[j];
   }
-  const blank = /^[ \t]+|[ \t]+$/g;
-  reason = reason.replace(blank, '');
-  if (/prose\s*:/i.test(bare)) return null;
+  reason = trimBlanks(reason);
+  // Another marker is the six characters "prose:" with the marker's own boundary: it starts the reason or
+  // follows a space or tab ("MicroProse:" and "prose :" are not markers).
+  if (/(?:^|[ \t])prose:/i.test(bare)) return null;
   return /[\p{L}\p{N}]/u.test(reason) ? reason : null;
 }
 
@@ -581,7 +588,7 @@ const VALIDATORS = {
     }
     let prose = 0;
     for (const item of items) {
-      if ((item.match(new RegExp(AUTOLINK.source, 'g')) || []).some((a) => /(?:prose|check):/i.test(a))) {
+      if (autolinkAddresses(item).some((a) => /(?:prose|check):/i.test(a))) {
         fail(`correction "${item}" has a marker inside a link address; write "check: <id>" or "prose: <why>" outside the link`);
         continue;
       }

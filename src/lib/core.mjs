@@ -430,7 +430,16 @@ export function listItemText(line) {
   if (i === line.length) return ''; // a bare marker
   const pad = col - markEnd;
   if (pad < 1 || pad > 4) return null; // no padding, or an indented code block
-  return line.slice(i).replace(/[ \t]+$/, ''); // only Markdown's own blanks end an item: U+2028 and NBSP stay
+  return trimBlanks(line.slice(i)); // only Markdown's own blanks end an item: U+2028 and NBSP stay
+}
+
+/** The text without leading and trailing ASCII spaces and tabs, found by one scan from each end (linear). */
+export function trimBlanks(s) {
+  let a = 0;
+  let b = s.length;
+  while (a < b && (s[a] === ' ' || s[a] === '\t')) a++;
+  while (b > a && (s[b - 1] === ' ' || s[b - 1] === '\t')) b--;
+  return s.slice(a, b);
 }
 
 /**
@@ -589,7 +598,7 @@ function linkEnd(s, j) {
     j++;
   } else {
     let depth = 0;
-    while (j < s.length && !/\s/.test(s[j])) {
+    while (j < s.length && s.charCodeAt(j) > 0x20 && s.charCodeAt(j) !== 0x7f) { // ends at ASCII space or control only
       if (s[j] === '\\') { j += 2; continue; }
       if (s[j] === '(') depth++;
       else if (s[j] === ')') { if (depth === 0) break; depth--; }

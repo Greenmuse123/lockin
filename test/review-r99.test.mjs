@@ -34,7 +34,7 @@ test('R99-2: the ambiguity check reads the rendered reason, so literal punctuati
   const ok = await retroGate(`- Naming prose: keep the exact prefix ${BT}pro_se:${BT}`);
   assert.equal(ok.code, 0, ok.err);
   assert.equal(proseReason(`- Naming prose: keep the exact prefix ${BT}pro_se:${BT}`), 'keep the exact prefix pro_se:');
-  assert.equal(proseReason(`- Fix prose: keep ${BT}x${BT} and **prose: y`), null);
+  assert.equal(proseReason(`- Fix prose: keep ${BT}x${BT} and ${BT}prose:${BT} y`), null);
   assert.equal(proseReason('- Fix prose: x ~~pro~~se: y'), null);
   assert.equal(proseReason(`- Fix prose: keep pro${BS}~se: y`), `keep pro~se: y`);
 });
