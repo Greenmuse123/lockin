@@ -68,6 +68,8 @@ export function loadConfig(root) {
     adapters: raw.adapters || DEFAULT_CONFIG.adapters,
   };
   validateConfig(cfg);
+  // Globs travel as { glob } next to the literal entries, so every consumer applies both (isExcluded).
+  cfg.fingerprintExclude = [...cfg.fingerprintExclude, ...(cfg.fingerprintExcludeGlobs || []).map((glob) => ({ glob }))];
   return cfg;
 }
 
@@ -81,6 +83,7 @@ export function validateRawConfig(raw) {
     for (const k of ['roles', 'adapters', 'budgets']) if (k in raw && !isObj(raw[k])) problems.push(`${k} must be an object`);
     if (isObj(raw.roles)) for (const [r, v] of Object.entries(raw.roles)) if (typeof v !== 'string') problems.push(`roles.${r} must be an adapter name (a string)`);
     if ('fingerprintExclude' in raw && !Array.isArray(raw.fingerprintExclude)) problems.push('fingerprintExclude must be a list');
+    if ('fingerprintExcludeGlobs' in raw && !Array.isArray(raw.fingerprintExcludeGlobs)) problems.push('fingerprintExcludeGlobs must be a list');
   }
   if (problems.length) throw new LockinError(`invalid factory/config.json:\n  - ${problems.join('\n  - ')}`, 'E_CONFIG');
 }
@@ -98,6 +101,12 @@ export function validateConfig(cfg) {
   if (!Number.isInteger(cfg.maxProseLessonsPerRun) || cfg.maxProseLessonsPerRun < 0 || cfg.maxProseLessonsPerRun > 100) problems.push('maxProseLessonsPerRun must be an integer from 0 to 100');
   for (const k of ['verifyTimeoutSec', 'dispatchTimeoutSec']) if (!posInt(cfg[k], 86_400)) problems.push(`${k} must be a positive integer (seconds, max 86400)`);
   if (!Array.isArray(cfg.fingerprintExclude) || cfg.fingerprintExclude.some((x) => typeof x !== 'string' || !x || x.startsWith('/') || x.split('/').includes('..'))) problems.push('fingerprintExclude entries are repo-relative: "dir/" for a folder, or an exact file like ".env"');
+  for (const g of cfg.fingerprintExcludeGlobs || []) {
+    const segs = typeof g === 'string' ? (g.endsWith('/') ? g.slice(0, -1) : g).split('/') : [];
+    if (typeof g !== 'string' || !g || g.startsWith('/') || segs.some((x) => !x || x === '..') || segs[segs.length - 1] === '**') {
+      problems.push(`fingerprintExcludeGlobs entry ${JSON.stringify(g)} must be repo-relative with no empty or ".." segment, and must not end in a "**" segment (that would match everything): "episodes/*/frames/", "**/__pycache__/"`);
+    }
+  }
   if (!cfg.adapters || typeof cfg.adapters !== 'object') problems.push('adapters must be an object');
   for (const [name, a] of Object.entries(cfg.adapters)) {
     if (!a || typeof a !== 'object') { problems.push(`adapter "${name}" must be an object`); continue; }

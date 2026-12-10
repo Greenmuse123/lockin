@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- New `fingerprintExcludeGlobs`: `*` inside one path segment, a whole `**` segment for any depth (`episodes/*/frames/`, `**/__pycache__/`). Media and render repos can exclude regenerated output without listing every folder. Plain `fingerprintExclude` entries keep their exact meaning (a star there is literal).
+- 06-ship verifies Git LFS: a file matches when the commit stores the canonical pointer to the proven bytes (by blob id) and its own `.gitattributes` blobs give the path `filter=lfs -text` (git resolves them with `git check-attr --source`, git 2.40 or newer, with no local, user or system attributes, with and without case; anything undecided is refused). Proofs taken on unhydrated pointer text are refused. Proof manifests now record each file's size.
+- Commit comparison never follows replacement refs.
+
 ## 0.1.0 (2026-12-07)
 First public release.
 - Seven-stage factory (grill, spec, slice, build, prove, ship, retro) with deterministic gates.

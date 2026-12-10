@@ -157,7 +157,8 @@ export async function runSliceVerify(root, cfg, slice) {
 // ---------- ship evidence ----------
 
 function git(root, args) {
-  return execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+  // Replacement refs never redirect which commit ship.md names (GIT_NO_REPLACE_OBJECTS).
+  return execFileSync('git', args, { cwd: root, env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' }, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
 }
 
 /** The first hex token in ship.md that names a real commit in this repo. */

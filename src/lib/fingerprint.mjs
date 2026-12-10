@@ -8,6 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { LockinError, sha256 } from './core.mjs';
 
@@ -18,13 +19,64 @@ export const DEFAULT_EXCLUDE = ['node_modules/', 'factory/runs/'];
 // Executable bits come from the file system wherever it has them (not Windows); otherwise from git's index.
 export const _fs = { modes: process.platform !== 'win32' };
 
+// One path segment against a pattern whose stars match any run of characters (never a slash): the greedy
+// two-pointer wildcard walk, O(pattern * name), with no regex backtracking for crafted patterns to exploit.
+function segMatch(pat, name) {
+  let i = 0, j = 0, star = -1, mark = 0;
+  while (j < name.length) {
+    if (i < pat.length && pat[i] === '*') { star = i++; mark = j; }
+    else if (i < pat.length && pat[i] === name[j]) { i++; j++; }
+    else if (star >= 0) { i = star + 1; j = ++mark; }
+    else return false;
+  }
+  while (i < pat.length && pat[i] === '*') i++;
+  return i === pat.length;
+}
+
+// Pattern segments against path segments: a segment that is exactly two stars takes any number of whole
+// segments (at least one when it is the last pattern segment). Memoized, so O(pattern * path) segment tests.
+function segsMatch(pat, ss) {
+  const ps = pat.filter((x, i) => !(x === '**' && pat[i - 1] === '**')); // a run of them matches as one
+  const memo = new Map();
+  const go = (i, j) => {
+    const key = i * (ss.length + 1) + j;
+    if (memo.has(key)) return memo.get(key);
+    let r;
+    if (i === ps.length) r = j === ss.length;
+    else if (ps[i] === '**') r = i === ps.length - 1 ? j < ss.length : go(i + 1, j) || (j < ss.length && go(i, j + 1));
+    else r = j < ss.length && segMatch(ps[i], ss[j]) && go(i + 1, j + 1);
+    memo.set(key, r);
+    return r;
+  };
+  return go(0, 0);
+}
+
 /**
- * Exclude entries: "dir/" excludes a folder (and a submodule) at that path, anything else exactly one
- * non-folder path (".env"). The same rule applies when proving and when comparing a commit.
+ * Whether a glob (from `fingerprintExcludeGlobs`) matches. A star matches inside one path segment; a segment
+ * that is exactly two stars matches any number of whole folders; every other character is literal. A folder
+ * glob (trailing slash) matches whole leading segments, so it never excludes a file that merely starts with
+ * the same text. `validateConfig` refuses a glob whose last segment is the double star, which would match
+ * everything.
+ */
+function globMatches(glob, rel, isDir) {
+  const parts = rel.split('/');
+  if (!glob.endsWith('/')) return !isDir && segsMatch(glob.split('/'), parts);
+  const segs = glob.slice(0, -1).split('/');
+  for (let k = 1; k <= (isDir ? parts.length : parts.length - 1); k++) if (segsMatch(segs, parts.slice(0, k))) return true;
+  return false;
+}
+
+/**
+ * Exclude entries: "dir/" excludes a folder (and a submodule) at that path, any other string exactly one
+ * non-folder path (".env"), with no wildcards: a star in a string entry is literal. An object `{ glob }`
+ * (built by `loadConfig` from `fingerprintExcludeGlobs`) is a glob, folder or file by the same trailing
+ * slash rule. The same rule applies when proving and when comparing a commit.
  */
 export function isExcluded(rel, exclude, isDir) {
   for (const p of exclude) {
-    if (p.endsWith('/')) {
+    if (typeof p === 'object') {
+      if (globMatches(p.glob, rel, isDir)) return true;
+    } else if (p.endsWith('/')) {
       if ((isDir ? `${rel}/` : rel).startsWith(p)) return true;
     } else if (!isDir && rel === p) return true;
   }
@@ -56,10 +108,216 @@ function readDir(abs) {
   });
 }
 
+// Replacement refs (`git replace`) would let a local ref stand in for a commit's real objects: never honored.
+const gitEnv = (extra) => ({ ...process.env, GIT_NO_REPLACE_OBJECTS: '1', ...extra });
+
 function gitBuf(cwd, args) {
-  return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 512 * 1024 * 1024 });
+  return execFileSync('git', args, { cwd, env: gitEnv(), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 512 * 1024 * 1024 });
 }
 const git = (cwd, args) => gitBuf(cwd, args).toString();
+
+/** The canonical Git LFS pointer (spec v1, no extensions) git-lfs writes for content of this sha256 and size. */
+// Anything git-lfs's decoder might read as a pointer (CRLF, no final newline, extensions, padding, old
+// spec URLs): proving such text where a checkout would hydrate it means the proof never saw the real file.
+// git-lfs reads at most the first 1024 bytes and accepts leading whitespace and older spec URLs, so any of
+// those names in that prefix counts (false alarms only cost a rejected ship on pointer-like text).
+const LFS_POINTER_TEXT = /(git-lfs|hawser)\.github\.com\/spec\/|git-media\.io\/v\//;
+
+export function lfsPointer(sha, size) {
+  return Buffer.from(`version https://git-lfs.github.com/spec/v1\noid sha256:${sha}\nsize ${size}\n`);
+}
+
+// The attributes that change what a checkout writes for a Git LFS path.
+const CHECKED = ['filter', 'text', 'ident', 'working-tree-encoding'];
+const OFF = new Set(['unset', 'unspecified']);
+const MAX_ATTR_LINE = 2000; // git 2.40+ skips lines of 2048 bytes and more; older git reads them
+
+// The token filter=lfs as git would read it: after a blank or a closing quote, ending at a blank.
+const SETS_LFS = /(?:^|[ \t\r\n\0"])filter=lfs(?![^ \t\r\n\0])/; // NUL ends what git reads, so it ends a token too
+
+/**
+ * The attributes commit `commit` alone gives each of `paths`, as git itself resolves them: `git check-attr
+ * --source` reads that commit's own .gitattributes blobs, in a scratch bare repository that borrows this
+ * repository's objects, with HOME and every GIT_ setting of this process left out. So no local
+ * (info/attributes), user or system attribute file and no local configuration takes part, and replacement
+ * refs are off. `ignoreCase` as a core.ignoreCase checkout matches. Map path -> { attr: value }, or null
+ * when git can't answer (a git older than 2.40, an object missing from a partial clone, anything else).
+ */
+function commitAttrs(cwd, commit, paths, ignoreCase, format, blobs) {
+  let scratch;
+  try {
+    const objects = path.resolve(cwd, git(cwd, ['rev-parse', '--git-path', 'objects']).trim());
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lockin-attr-'));
+    // Windows reads environment names without case: drop git_* spellings too, but keep the object stores
+    // this process reads from (alternates), so git sees every blob lockin read.
+    const alternates = Object.entries(process.env).find(([k]) => k.toUpperCase() === 'GIT_ALTERNATE_OBJECT_DIRECTORIES')?.[1];
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
+    if (alternates) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = alternates;
+    Object.assign(env, { HOME: scratch, USERPROFILE: scratch, XDG_CONFIG_HOME: scratch, GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' });
+    const repo = path.join(scratch, 'r.git');
+    execFileSync('git', ['init', '-q', '--bare', '--template=', `--object-format=${format}`, repo], { env, stdio: 'pipe' });
+    const scoped = { ...env, GIT_DIR: repo, GIT_OBJECT_DIRECTORY: objects };
+    // An attributes blob git can't read would count as absent: every one must be there first.
+    const have = execFileSync('git', ['cat-file', '--batch-check=%(objecttype)'], { cwd, env: scoped, input: blobs.map((b) => `${b}\n`).join(''), stdio: ['pipe', 'pipe', 'pipe'] }).toString().split('\n').filter(Boolean);
+    if (have.length !== blobs.length || have.some((t) => t !== 'blob')) return null;
+    const out = execFileSync('git', ['-c', `core.ignoreCase=${ignoreCase}`, 'check-attr', '--source', commit, '-z', '--stdin', ...CHECKED], {
+      cwd,
+      env: scoped,
+      input: paths.map((p) => `${p}\0`).join(''),
+      maxBuffer: 1 << 30,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }).toString('utf8');
+    const res = new Map(paths.map((p) => [p, {}]));
+    const f = out.split('\0');
+    for (let i = 0; i + 2 < f.length; i += 3) if (res.has(f[i])) res.get(f[i])[f[i + 1]] = f[i + 2];
+    return paths.every((p) => CHECKED.every((a) => a in res.get(p))) ? res : null;
+  } catch {
+    return null;
+  } finally {
+    if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+// What each rule line of an attributes file assigns, as text: the part after the pattern, and a macro's
+// name with its attributes. A quoted pattern ends at its closing quote when git accepts every escape in
+// it; otherwise git falls back to splitting at the first blank, so the line is kept whole. Comments and blank lines assign nothing.
+// The part of an attributes file git reads: after a UTF-8 byte-order mark, up to the first NUL.
+const readText = (s) => s.replace(/^\xef\xbb\xbf/, '').split('\0')[0];
+
+function attrParts(s) {
+  return readText(s).split('\n').map((l) => l.replace(/^[ \t\r]+/, '')).filter((l) => l && !l.startsWith('#')).map((l) => {
+    if (l.startsWith('[attr]')) return l.slice(6);
+    if (l.startsWith('"')) {
+      const q = /^"(?:[^"\\]|\\(?:[\\"abfnrtv]|[0-3][0-7]{2}))*"/.exec(l);
+      return q ? l.slice(q[0].length) : l;
+    }
+    const blank = l.search(/[ \t\r]/);
+    return blank < 0 ? '' : l.slice(blank);
+  });
+}
+
+/**
+ * Which of `paths` some checkout could write to the same file as another of them: names that differ only
+ * in case, or any folder along them that does. Unicode equivalence and short (8.3) names are not
+ * modelled, so a set with any non-ASCII name, a component with a tilde and a digit, or a component ending
+ * in a period or a space (dropped by Windows and VFAT) counts as all aliased.
+ */
+function mayAlias(paths) {
+  if (paths.some((k) => /[^\x00-\x7f]|~[0-9]|[. ](?:\/|$)/.test(k))) return () => true;
+  const spellings = new Map();
+  for (const k of paths) {
+    const parts = k.split('/');
+    for (let i = 1; i <= parts.length; i++) {
+      const pre = parts.slice(0, i).join('/');
+      if (!spellings.has(pre.toLowerCase())) spellings.set(pre.toLowerCase(), new Set());
+      spellings.get(pre.toLowerCase()).add(pre);
+    }
+  }
+  return (path) => { const parts = path.split('/'); for (let i = 1; i <= parts.length; i++) if (spellings.get(parts.slice(0, i).join('/').toLowerCase()).size > 1) return true; return false; };
+}
+
+/**
+ * Whether commit `commit` alone makes each path a Git LFS file that a fresh checkout hydrates: 'lfs', 'not',
+ * or 'unknown'. git resolves the commit's attributes (commitAttrs), with and without case, and both readings
+ * must agree. 'lfs' needs filter=lfs with text unset (the rule `git lfs track` writes, or the binary macro)
+ * and neither ident nor working-tree-encoding. 'unknown' (never LFS): git can't answer; an attributes file
+ * assigns a literal value spelled like a state (`text=unset`), which check-attr prints the same way; or,
+ * for paths that would otherwise be LFS, a `.lfsconfig` that sets anything but a plain endpoint or that the
+ * attributes would transform, a file name another path may alias, or an attributes file under another
+ * spelling (`.GitAttributes`, or a folder whose name collides in case) that may apply on a case-insensitive
+ * checkout, which git's own lookup in the commit never reads.
+ */
+function commitLfsState(cwd, commit, paths) {
+  const tree = lsTree(cwd, commit).tree;
+  const out = new Map();
+  const text = (t) => { try { return gitBuf(cwd, ['cat-file', 'blob', t.id]).toString('latin1'); } catch { return null; } };
+  const aliased = mayAlias([...tree.keys()]);
+  const attrFiles = [...tree].filter(([k]) => k.slice(k.lastIndexOf('/') + 1).toLowerCase() === '.gitattributes').map(([k, t]) => [k, text(t)]);
+  // Attributes files git's lookup in the commit skips but a case-insensitive checkout may read
+  // (`.GitAttributes`, or one in a folder whose name collides in case with another): git may read such a
+  // file from the working tree, as checkout wrote it (line by line past any NUL, possibly re-encoded), and
+  // any rule in it may reach filter=lfs or a conversion. lockin does not model that: a non-empty one leaves
+  // every path in its folder undecided, whatever else the commit says.
+  const dirs = new Map();
+  for (const k of tree.keys()) {
+    const parts = k.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      const d = parts.slice(0, i).join('/');
+      if (!dirs.has(d.toLowerCase())) dirs.set(d.toLowerCase(), new Set());
+      dirs.get(d.toLowerCase()).add(d);
+    }
+  }
+  const variantDirs = [];
+  const canonical = []; // the attributes files git's lookup in the commit reads; variants only touch their folder
+  for (const [k, s] of attrFiles) {
+    const dir = k.slice(0, -15);
+    const variant = !k.endsWith('.gitattributes') || dir.split('/').some((_, i, a) => a[0] && dirs.get(a.slice(0, i + 1).join('/').toLowerCase())?.size > 1);
+    if (!variant) { canonical.push([k, s]); continue; }
+    if (s === '') continue; // empty: nothing to read
+    variantDirs.push((dir.endsWith('/') ? dir.slice(0, -1) : dir).toLowerCase());
+  }
+  const within = (dirsList, p) => dirsList.some((d) => !d || p.toLowerCase().startsWith(`${d}/`));
+  // Nothing can make a path LFS where no attributes file says lfs: the common case, decided without git.
+  if (!canonical.some(([, s]) => s === null || attrParts(s).some((a) => SETS_LFS.test(a)))) { for (const p of paths) out.set(p, within(variantDirs, p) ? 'unknown' : 'not'); return out; }
+  // check-attr prints `text=unset` (a value) exactly like `-text` (the state): spelled that way, undecided.
+  // Only for the attributes lockin reads: a diff driver named `set` changes no checkout bytes.
+  const stateSpelled = (tok) => { const i = tok.indexOf('='); return i >= 0 && CHECKED.includes(tok.slice(0, i).replace(/^[-!]/, '')) && ['set', 'unset', 'unspecified'].includes(tok.slice(i + 1)); };
+  const ambiguous = canonical.some(([, s]) => s === null || attrParts(s).some((a) => a.split(/[ \t\r]+/).some(stateSpelled)));
+  // `builtin_` names are rejected by newer git and ordinary attributes in older git, and lines near 2048
+  // bytes are skipped only by git with the 2023 length limit: the same file reads two ways, nothing is decided.
+  if (canonical.some(([, s]) => s === null || attrParts(s).some((a) => a.split(/[ \t\r]+/).some((tok) => tok.split('=')[0].replace(/^[-!]/, '').startsWith('builtin_'))) || readText(s).split('\n').some((l) => l.length >= MAX_ATTR_LINE && !/^[ \t\r]*#/.test(l)))) { for (const p of paths) out.set(p, 'unknown'); return out; }
+  // git-lfs reads the root .lfsconfig, under any spelling: only a plain endpoint may be set.
+  const lfsconfig = tree.get('.lfsconfig');
+  let lfsconfigBad = [...tree.keys()].some((k) => k.toLowerCase() === '.lfsconfig' && k !== '.lfsconfig');
+  if (lfsconfig) {
+    const s = text(lfsconfig);
+    lfsconfigBad ||= s === null || s.split(/\r?\n/).map((l) => l.trim())
+      .some((l) => l && !/^[#;]/.test(l) && !/^\[lfs\]$/i.test(l) && !/^(url|pushurl)\s*=\s*[A-Za-z0-9:/._~%@+-]+$/i.test(l)); // plain values only: no quotes, escapes or continuations
+  }
+  const query = lfsconfig ? [...paths, '.lfsconfig'] : [...paths];
+  const format = objectFormat(cwd);
+  const blobs = [...tree].filter(([k]) => k === '.gitattributes' || k.endsWith('/.gitattributes')).map(([, t]) => t.id);
+  const exact = commitAttrs(cwd, commit, query, false, format, blobs);
+  const folded = exact && commitAttrs(cwd, commit, query, true, format, blobs);
+  if (!exact || !folded) { for (const p of paths) out.set(p, 'unknown'); return out; }
+  const classify = (a) => (a.filter !== 'lfs' ? 'not' : a.text === 'unset' && !ambiguous && OFF.has(a.ident) && OFF.has(a['working-tree-encoding']) ? 'lfs' : 'unknown');
+  // A file the commit's attributes leave byte for byte: no filter driver, no conversion git-lfs would mind.
+  const untouched = (a) => !ambiguous && OFF.has(a.filter) && OFF.has(a.ident) && OFF.has(a['working-tree-encoding']);
+  if (lfsconfig && !(untouched(exact.get('.lfsconfig')) && untouched(folded.get('.lfsconfig')))) lfsconfigBad = true;
+  for (const p of paths) {
+    const e = classify(exact.get(p));
+    const both = e === classify(folded.get(p)) ? e : 'unknown';
+    if (within(variantDirs, p)) out.set(p, 'unknown');
+    else if (both === 'not') out.set(p, 'not');
+    else if (lfsconfigBad || aliased(p)) out.set(p, 'unknown');
+    else out.set(p, both);
+  }
+  return out;
+}
+
+/**
+ * For each item ({ path, id, sha, size }) whose blob id differs from the proven bytes: 'match' when commit
+ * `commit` stores exactly the canonical Git LFS pointer to those bytes (its blob id is that pointer's id;
+ * no object is read, so nothing local can stand in for it) AND the commit makes the path an LFS file a
+ * checkout hydrates (commitLfsState); 'no-attr' when the pointer is right but the commit does not;
+ * 'unknown' when lockin can't decide that exactly; otherwise null. Git LFS stores content by its sha256, so the pointer pins the proven bytes. An
+ * empty file is never a pointer (git-lfs stores it as the empty blob), and a manifest from before sizes
+ * were recorded never matches.
+ */
+export function lfsPointersMatch(cwd, commit, items, format = objectFormat(cwd)) {
+  const result = items.map(() => null);
+  const pointed = [];
+  items.forEach((it, i) => {
+    if (Number.isInteger(it.size) && it.size > 0 && /^[0-9a-f]{64}$/.test(it.sha || '') && blobId(lfsPointer(it.sha, it.size), format) === it.id) pointed.push([it, i]);
+  });
+  if (!pointed.length) return result;
+  const attrs = commitLfsState(cwd, commit, pointed.map(([it]) => it.path));
+  for (const [it, i] of pointed) {
+    const a = attrs.get(it.path);
+    result[i] = a === 'lfs' ? 'match' : a === 'unknown' ? 'unknown' : 'no-attr';
+  }
+  return result;
+}
 
 const isRepo = (abs) => fs.existsSync(path.join(abs, '.git'));
 const under = (repo, p) => (repo ? p.slice(repo.length + 1) : p);
@@ -169,7 +427,7 @@ export const _lineEndings = { record: false, queried: [], exec: execFileSync };
 
 /** git with pathspecs read literally, however the caller's environment sets pathspec magic. */
 function literalEnv() {
-  const env = { ...process.env };
+  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1' };
   for (const k of Object.keys(env)) if (/^GIT_(LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS$/i.test(k)) delete env[k];
   return env;
 }
@@ -278,6 +536,10 @@ export function treeManifest(root, exclude = DEFAULT_EXCLUDE, { gitIds = false }
       const abs = files.get(e);
       const bytes = fs.readFileSync(abs);
       e.sha = sha256(bytes);
+      e.size = bytes.length; // with `sha`, what a Git LFS pointer in the commit must name
+      // An unhydrated LFS file? Also as git would store it with CRLF made LF (up to 2048 raw bytes fill 1024).
+      const head = bytes.subarray(0, 2048).toString('latin1');
+      if (LFS_POINTER_TEXT.test(head.slice(0, 1024)) || LFS_POINTER_TEXT.test(head.replace(/\r\n/g, '\n').slice(0, 1024))) e.pointer = true;
       if (_fs.modes) e.exec = ownerExec(fs.statSync(abs).mode);
       else if (index) e.exec = (index.get(under(repo, e.path)) || {}).mode === '100755';
       if (!format) continue;
@@ -372,6 +634,9 @@ export function commitDrift(root, sha, entries, exclude = DEFAULT_EXCLUDE) {
   const all = [...new Set([...DEFAULT_EXCLUDE, ...exclude])];
   if (entries.some((e) => e.kind === 'file' && !e.gitId)) return 'the proof was taken outside a git repository; prove again inside it';
   const problems = [];
+  const committed = []; // every path in the commit and its submodules, proven or excluded
+  const lfsMatched = []; // entries accepted as Git LFS pointers, checked against `committed` at the end
+  const unseen = []; // excluded submodules, whose own names lockin does not list
   const compare = (repo, commit) => {
     const cwd = path.join(root, repo);
     let tree;
@@ -382,19 +647,29 @@ export function commitDrift(root, sha, entries, exclude = DEFAULT_EXCLUDE) {
         return;
       }
       tree = listed.tree;
+      for (const k of tree.keys()) committed.push(repo ? `${repo}/${k}` : k);
     } catch {
       problems.push(`${repo || 'the repository'} has no commit ${commit.slice(0, 12)}`);
       return;
     }
-    for (const [p, t] of [...tree]) if (isExcluded(repo ? `${repo}/${p}` : p, all, t.type === 'commit')) tree.delete(p);
+    for (const [p, t] of [...tree]) {
+      if (!isExcluded(repo ? `${repo}/${p}` : p, all, t.type === 'commit')) continue;
+      if (t.type === 'commit') unseen.push(repo ? `${repo}/${p}` : p); // its names are never listed
+      tree.delete(p);
+    }
     const mine = entries.filter((e) => e.repo === repo);
+    const pending = []; // [entry, tree entry]: differs unless the commit holds a Git LFS pointer to these bytes
+    const pointers = []; // [entry, tree entry] matched by blob id: fine unless the commit makes the path LFS
     for (const e of mine) {
       const t = tree.get(under(repo, e.path));
       if (e.kind === 'file') {
         if (!t) problems.push(`${e.path} was proven but is not in the commit`);
         else if (t.type !== 'blob' || t.mode === '120000') problems.push(`${e.path} is not a regular file in the commit`);
-        else if (t.id !== e.gitId && t.id !== e.gitIdLf) problems.push(`${e.path} differs from the commit (other content, or a git filter that changes it)`);
-        else if ((t.mode === '100755') !== e.exec) problems.push(`${e.path} has a different executable bit in the commit`);
+        else if (t.id !== e.gitId && t.id !== e.gitIdLf) pending.push([e, t]);
+        else {
+          pointers.push([e, t]); // judged below, against the commit's attributes
+          if ((t.mode === '100755') !== e.exec) problems.push(`${e.path} has a different executable bit in the commit`);
+        }
       } else if (e.kind === 'link') {
         if (!t || t.mode !== '120000') problems.push(`${e.path} (symlink) is not a symlink in the commit`);
         else if (gitBuf(cwd, ['cat-file', 'blob', t.id]).toString('hex') !== e.target) problems.push(`${e.path} points somewhere else in the commit`);
@@ -404,10 +679,38 @@ export function commitDrift(root, sha, entries, exclude = DEFAULT_EXCLUDE) {
         else compare(e.path, e.head); // the files the proof saw inside it must be that commit's files
       }
     }
+    if (pending.length) {
+      const lfs = lfsPointersMatch(cwd, commit, pending.map(([e, t]) => ({ path: under(repo, e.path), id: t.id, sha: e.sha, size: e.size })));
+      pending.forEach(([e, t], i) => {
+        if (lfs[i] === 'match') lfsMatched.push(e);
+        if (lfs[i] === 'no-attr') problems.push(`${e.path} is committed as a Git LFS pointer to the proven bytes, but the commit's own .gitattributes do not make it an LFS file (filter=lfs with -text), so a checkout leaves the pointer`);
+        else if (lfs[i] === 'unknown') problems.push(`${e.path} is committed as a Git LFS pointer to the proven bytes, but lockin can't decide exactly what a checkout of that commit writes there (see docs/REFERENCE.md, Git LFS): use the plain rule git lfs track writes, or ship with a pull request URL`);
+        else if (!lfs[i]) problems.push(`${e.path} differs from the commit (other content, or a git filter that changes it)`);
+        else if ((t.mode === '100755') !== e.exec) problems.push(`${e.path} has a different executable bit in the commit`);
+      });
+    }
+    if (pointers.length) {
+      const state = commitLfsState(cwd, commit, pointers.map(([e]) => under(repo, e.path)));
+      for (const [e, t] of pointers) {
+        const st = state.get(under(repo, e.path));
+        if (st === 'not') continue;
+        if (t.id !== e.gitId) problems.push(`${e.path} matches the commit only after git's CRLF conversion, but the commit makes (or may make) it a Git LFS file, which a checkout writes without that conversion`);
+        else if (e.pointer) problems.push(`${e.path} was proven as Git LFS pointer text, but a checkout of the commit would (or might) write the real file there: run git lfs pull, then prove again`);
+        else if (e.size === undefined) problems.push(`${e.path} was proven by a lockin that did not record LFS details, and the commit makes it (or may make it) a Git LFS file: prove again`);
+        else if (st === 'unknown') problems.push(`${e.path} matches the commit's blob, but lockin can't decide exactly what a checkout of that commit writes there, where a Git LFS rule may apply (see docs/REFERENCE.md, Git LFS): simplify the attributes, or ship with a pull request URL`);
+        else lfsMatched.push(e); // LFS, and the commit holds these very bytes, which git-lfs passes through unchanged
+      }
+    }
     const proven = new Set(mine.map((e) => under(repo, e.path)));
     for (const p of tree.keys()) if (!proven.has(p)) problems.push(`${repo ? `${repo}/` : ''}${p} is in the commit but was not proven`);
   };
-  compare('', sha);
+  if (!entries.some((e) => e.kind === 'file' || e.kind === 'link')) problems.push('the proof covers no files at all (fingerprintExclude or fingerprintExcludeGlobs excludes everything)');
+  else compare('', sha);
+  if (lfsMatched.length) {
+    const aliased = mayAlias(committed);
+    for (const e of lfsMatched) if (unseen.length) problems.push(`${e.path} is a Git LFS file in the commit, but the proof excludes submodule ${unseen[0]}, whose names lockin can't check for one that may be the same file: prove it, or ship with a pull request URL`);
+    else if (aliased(e.path)) problems.push(`${e.path} is a Git LFS file in the commit, but another path in the commit or its submodules (proven or excluded) may be the same file on some checkouts: rename one`);
+  }
   if (!problems.length) return null;
   return `${problems.slice(0, 3).join('; ')}${problems.length > 3 ? `; and ${problems.length - 3} more` : ''}`;
 }
